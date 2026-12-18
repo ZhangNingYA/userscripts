@@ -1,6 +1,7 @@
 :root {
   color-scheme: light;
   --paper: #f8f9f7;
+  --surface: rgba(255, 255, 255, .82);
   --ink: #17201c;
   --muted: #68716c;
   --quiet: #929994;
@@ -9,6 +10,7 @@
   --coral: #e06b4f;
   --blue: #4f78a3;
   --green: #4e8068;
+  --shadow: 0 16px 36px rgba(23, 32, 28, .07);
   --serif: Georgia, "Times New Roman", serif;
   --sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
@@ -330,20 +332,27 @@ footer a:hover,
 }
 
 .script-list {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
   min-height: 200px;
+  margin-top: 24px;
 }
 
 .script-entry {
   --entry-accent: var(--coral);
   position: relative;
-  display: grid;
-  grid-template-columns: 64px minmax(0, 1fr) auto;
-  gap: 34px;
-  align-items: center;
-  min-height: 158px;
-  padding: 28px 0;
-  border-bottom: 1px solid var(--line);
-  transition: background-color .28s ease, padding .28s ease;
+  display: flex;
+  flex-direction: column;
+  min-height: 306px;
+  padding: 24px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--entry-accent);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 8px 22px rgba(23, 32, 28, .035);
+  transition: transform .28s ease, background-color .28s ease, border-color .28s ease, box-shadow .28s ease;
   animation: row-in .55s ease both;
 }
 
@@ -358,21 +367,30 @@ footer a:hover,
 .script-entry::before {
   content: "";
   position: absolute;
-  left: 0;
-  width: 3px;
-  height: 0;
-  background: var(--entry-accent);
-  transition: height .28s ease;
+  right: -44px;
+  bottom: -52px;
+  width: 150px;
+  height: 150px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--entry-accent) 10%, transparent);
+  pointer-events: none;
+  transition: transform .35s ease;
 }
 
 .script-entry:hover {
-  padding-right: 20px;
-  padding-left: 20px;
-  background: color-mix(in srgb, var(--entry-accent) 5%, transparent);
+  transform: translateY(-5px);
+  border-color: color-mix(in srgb, var(--entry-accent) 50%, var(--line));
+  background: color-mix(in srgb, var(--entry-accent) 3%, var(--surface));
+  box-shadow: var(--shadow);
 }
 
 .script-entry:hover::before {
-  height: 58px;
+  transform: scale(1.25);
+}
+
+.script-entry:focus-within {
+  border-color: var(--entry-accent);
+  box-shadow: var(--shadow);
 }
 
 .script-entry.accent-2 {
@@ -384,11 +402,19 @@ footer a:hover,
 }
 
 .script-index {
-  align-self: start;
-  padding-top: 7px;
+  position: absolute;
+  top: 22px;
+  right: 22px;
+  z-index: 1;
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
   color: var(--entry-accent);
+  background: color-mix(in srgb, var(--entry-accent) 10%, var(--surface));
+  border-radius: 50%;
   font-family: var(--serif);
-  font-size: 24px;
+  font-size: 16px;
   line-height: 1;
   transition: transform .3s cubic-bezier(.2, .8, .2, 1), color .2s ease;
 }
@@ -402,11 +428,13 @@ footer a:hover,
 }
 
 .script-meta {
-  min-height: 18px;
+  min-height: 20px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
-  margin-bottom: 7px;
+  gap: 7px 10px;
+  padding-right: 42px;
+  margin-bottom: 16px;
   color: var(--muted);
   font-size: 10px;
   font-weight: 800;
@@ -419,7 +447,7 @@ footer a:hover,
 
 .script-date {
   flex: 0 0 auto;
-  padding-left: 12px;
+  padding-left: 10px;
   border-left: 1px solid var(--line);
   color: var(--muted);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -449,10 +477,11 @@ footer a:hover,
 
 .script-summary h3 {
   margin: 0;
+  padding-right: 40px;
   font-family: var(--serif);
-  font-size: 30px;
+  font-size: 27px;
   font-weight: 400;
-  line-height: 1.22;
+  line-height: 1.15;
   transition: transform .3s cubic-bezier(.2, .8, .2, 1);
 }
 
@@ -470,13 +499,16 @@ footer a:hover,
 }
 
 .script-summary > p {
+  display: -webkit-box;
   max-width: 760px;
-  margin: 9px 0 0;
+  min-height: 57px;
+  margin: 14px 0 0;
   overflow: hidden;
   color: var(--muted);
   font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.6;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
 }
 
 .entry-actions,
@@ -484,6 +516,14 @@ footer a:hover,
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+.entry-actions {
+  position: relative;
+  z-index: 1;
+  flex-wrap: wrap;
+  margin-top: auto;
+  padding-top: 24px;
 }
 
 .primary-button,
@@ -556,6 +596,7 @@ footer a:hover,
 }
 
 .empty-state {
+  grid-column: 1 / -1;
   margin: 0;
   padding: 56px 0;
   color: var(--muted);
@@ -612,20 +653,21 @@ footer {
 .detail-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 0 64px;
+  gap: 18px;
   padding-top: 52px;
 }
 
 .detail-grid > section {
   min-width: 0;
-  padding: 24px 0 34px;
-  border-top: 1px solid var(--line-strong);
+  padding: 24px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 8px 22px rgba(23, 32, 28, .035);
 }
 
 .detail-grid .runs-on {
   grid-column: 1 / -1;
-  padding-top: 0;
-  border-top: 0;
 }
 
 .runs-on .section-heading {
@@ -644,8 +686,12 @@ footer {
   grid-template-columns: 60px minmax(0, 1fr);
   gap: 24px;
   align-items: center;
-  min-height: 82px;
+  min-height: 74px;
   border-bottom: 1px solid var(--line);
+}
+
+.site-list li:last-child {
+  border-bottom: 0;
 }
 
 .site-list li:nth-child(3n + 2) {
@@ -841,6 +887,10 @@ footer {
     font-size: 24px;
   }
 
+  .script-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .edition {
     min-height: 96px;
     display: grid;
@@ -856,18 +906,16 @@ footer {
   }
 
   .script-entry {
-    grid-template-columns: 48px minmax(0, 1fr);
-    gap: 20px;
+    min-height: 294px;
   }
 
   .entry-actions {
-    grid-column: 2;
     justify-self: start;
   }
 
   .script-entry:hover {
-    padding-right: 12px;
-    padding-left: 12px;
+    padding-right: 24px;
+    padding-left: 24px;
   }
 
   .detail-grid {
@@ -953,13 +1001,22 @@ footer {
 
   .script-entry {
     min-height: 0;
-    grid-template-columns: 34px minmax(0, 1fr);
-    gap: 12px;
-    padding: 26px 0;
+    padding: 22px;
+  }
+
+  .script-entry:hover {
+    padding: 22px;
   }
 
   .script-index {
-    font-size: 19px;
+    top: 20px;
+    right: 20px;
+  }
+
+  .script-list {
+    grid-template-columns: 1fr;
+    gap: 14px;
+    margin-top: 18px;
   }
 
   .script-meta {
@@ -979,7 +1036,7 @@ footer {
   }
 
   .entry-actions {
-    grid-column: 2;
+    width: 100%;
   }
 
   .primary-button,
