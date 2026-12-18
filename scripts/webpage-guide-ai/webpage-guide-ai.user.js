@@ -2,8 +2,8 @@
 // @name         网页助手 AI
 // @name:en      Webpage Guide AI
 // @namespace    https://scripts.fulafu.com/
-// @version      1.0.0
-// @lastUpdated  2026-12-18 14:56
+// @version      1.1.0
+// @lastUpdated  2026-12-18 22:02
 // @description  解释网页用途、页面内容、选中文本和按钮作用，并给出下一步建议；支持配置 AI 接口。
 // @description:en Explain what a webpage is for, clarify selected text and controls, and suggest practical next steps with a configurable AI endpoint.
 // @author       ZhangNingYA
@@ -25,8 +25,8 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '1.0.0';
-  const SCRIPT_RELEASED_AT = '2026-12-18 14:56:00 UTC+8';
+  const SCRIPT_VERSION = '1.1.0';
+  const SCRIPT_RELEASED_AT = '2026-12-18 22:02:31 UTC+8';
   const ROOT_ID = 'webpage-guide-ai-root';
   const STORAGE_KEY = 'webpage-guide-ai-config-v1';
   const MAX_PAGE_TEXT = 10000;
@@ -34,6 +34,8 @@
   const MAX_SELECTION = 5000;
   const MAX_ELEMENT_CONTEXT = 1600;
   const REQUEST_TIMEOUT_MS = 120000;
+  const LAST_CLICK_KEY = 'webpage-guide-ai-last-click-v1';
+  const LAST_CLICK_TTL_MS = 10 * 60 * 1000;
   const DEFAULT_CONFIG = {
     endpoint: 'https://api.openai.com/v1/responses',
     model: 'gpt-5.6'
@@ -133,7 +135,7 @@
   let host = null;
   let shadow = null;
   let ui = null;
-  let lastClicked = null;
+  let lastClicked = loadLastClicked();
   let lastSelection = '';
   let requestSerial = 0;
 
@@ -175,6 +177,24 @@
       model: String(nextConfig.model || DEFAULT_CONFIG.model).trim()
     };
     safeWrite(STORAGE_KEY, JSON.stringify(config));
+  }
+
+  function loadLastClicked() {
+    try {
+      const stored = sessionStorage.getItem(LAST_CLICK_KEY);
+      const value = stored ? JSON.parse(stored) : null;
+      if (!value || !value.capturedAt || Date.now() - value.capturedAt > LAST_CLICK_TTL_MS) {
+        sessionStorage.removeItem(LAST_CLICK_KEY);
+        return null;
+      }
+      return value;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function saveLastClicked(value) {
+    try { sessionStorage.setItem(LAST_CLICK_KEY, JSON.stringify(value)); } catch (_) {}
   }
 
   function escapeHtml(value) {
@@ -219,6 +239,24 @@
 
   function getMetaDescription() {
     return document.querySelector('meta[name="description" i]')?.content || '';
+  }
+
+  function getMediaContext() {
+    const images = [...document.images]
+      .map((image) => {
+        const label = cleanInline(image.alt || image.title || image.closest('figure')?.querySelector('figcaption')?.textContent, 220);
+        return label ? `图片：${label}` : '';
+      })
+      .filter(Boolean)
+      .slice(0, 20);
+    const videos = [...document.querySelectorAll('video, audio')]
+      .map((media) => {
+        const label = cleanInline(media.getAttribute('aria-label') || media.title || media.closest('figure')?.querySelector('figcaption')?.textContent, 220);
+        const captions = media.querySelector('track[kind="captions"], track[kind="subtitles"]');
+        return `媒体：${label || '未提供文字说明'}${captions ? '，存在字幕轨道' : ''}`;
+      })
+      .slice(0, 10);
+    return [...images, ...videos].join('\n') || '无可读取的图片 alt、图注、音视频说明或字幕信息';
   }
 
   function getVisibleControls() {
@@ -268,7 +306,8 @@
       `网站说明：${cleanInline(getMetaDescription(), 500) || '无'}`,
       `页面标题层级：${headings || '无'}`,
       `主要可见内容：\n${bodyText || '无'}`,
-      `页面上的常见操作：\n${getVisibleControls() || '无'}`
+      `页面上的常见操作：\n${getVisibleControls() || '无'}`,
+      `图片和媒体文字信息：\n${getMediaContext()}`
     ].join('\n\n');
     return truncateContext(context);
   }
@@ -296,7 +335,9 @@
     if (currentSelection) lastSelection = currentSelection;
     const selection = currentSelection || lastSelection;
     ui.selection.textContent = selection || '未选择文本';
-    ui.clicked.textContent = lastClicked?.name || '还没有记录';
+    ui.clicked.textContent = lastClicked
+      ? `${lastClicked.name}${lastClicked.pageUrl && lastClicked.pageUrl !== location.href ? '（上一页记录）' : ''}`
+      : '还没有记录';
     ui.selection.title = selection;
     ui.clicked.title = lastClicked?.name || '';
     ui.notice.hidden = Boolean(sessionApiKey || !/^https:\/\/api\.openai\.com\//i.test(config.endpoint));
@@ -357,7 +398,7 @@
       return `请解释下面这段网页文字。说明它的直白含义、关键术语、可能的前置条件，以及用户下一步可以怎么做。\n\n选中的文字：\n${getSelectionText()}\n\n网页背景：\n${pageContext}`;
     }
     if (mode === 'element') {
-      return `请解释用户最近点击的网页控件可能有什么作用。说明它会做什么、需要什么前置条件、可能带来的影响，以及建议的操作步骤。如果无法从上下文确认，请列出最可能的两种解释和核实方法。\n\n控件信息：\n${lastClicked?.detail || '无'}\n\n网页背景：\n${pageContext}`;
+      return `请解释用户最近点击的网页控件可能有什么作用。说明它会做什么、需要什么前置条件、可能带来的影响，以及建议的操作步骤。如果无法从上下文确认，请列出最可能的两种解释和核实方法。\n\n控件信息：\n${lastClicked?.detail || '无'}\n点击所在页面：${lastClicked?.pageUrl || location.href}\n\n网页背景：\n${pageContext}`;
     }
     if (mode === 'question') {
       return `用户针对当前网页提出了这个问题：\n${question}\n\n请结合网页信息回答，并在最后给出可执行的建议或方案。\n\n网页背景：\n${pageContext}\n\n当前选中文本：\n${getSelectionText() || '无'}\n\n最近点击的控件：\n${lastClicked?.detail || '无'}`;
@@ -556,12 +597,20 @@
   function captureClick(event) {
     const eventPath = typeof event.composedPath === 'function' ? event.composedPath() : [];
     if (!host || eventPath.includes(host)) return;
-    const element = nearestInteractive(event.target);
+    const element = eventPath
+      .map((target) => target instanceof Element ? target : null)
+      .find((target) => target?.matches('button, a, [role="button"], input, select, textarea, summary, [tabindex]')) || nearestInteractive(event.target);
     const currentSelection = readSelectionText();
     if (currentSelection) lastSelection = currentSelection;
     else lastSelection = '';
     if (!element) return;
-    lastClicked = { name: getElementLabel(element), detail: describeElement(element) };
+    lastClicked = {
+      name: getElementLabel(element),
+      detail: describeElement(element),
+      pageUrl: location.href,
+      capturedAt: Date.now()
+    };
+    saveLastClicked(lastClicked);
     updateContext();
   }
 
