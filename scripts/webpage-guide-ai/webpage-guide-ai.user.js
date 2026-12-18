@@ -2,10 +2,10 @@
 // @name         网页助手 AI
 // @name:en      Webpage Guide AI
 // @namespace    https://scripts.fulafu.com/
-// @version      1.1.0
-// @lastUpdated  2026-12-18 22:02
-// @description  解释网页用途、页面内容、选中文本和按钮作用，并给出下一步建议；支持配置 AI 接口。
-// @description:en Explain what a webpage is for, clarify selected text and controls, and suggest practical next steps with a configurable AI endpoint.
+// @version      1.2.0
+// @lastUpdated  2026-12-18 22:14
+// @description  看懂网页结构、网站内容、选中文本和控件作用，并获得下一步建议；支持当前会话缓存和自定义 AI 接口。
+// @description:en Map webpage structure, explain site content, selected text, and controls, then suggest practical next steps with session caching and a configurable AI endpoint.
 // @author       ZhangNingYA
 // @homepageURL  https://scripts.fulafu.com/scripts/webpage-guide-ai/
 // @supportURL   https://github.com/ZhangNingYA/userscripts/issues
@@ -25,8 +25,8 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '1.1.0';
-  const SCRIPT_RELEASED_AT = '2026-12-18 22:02:31 UTC+8';
+  const SCRIPT_VERSION = '1.2.0';
+  const SCRIPT_RELEASED_AT = '2026-12-18 22:14:12 UTC+8';
   const ROOT_ID = 'webpage-guide-ai-root';
   const STORAGE_KEY = 'webpage-guide-ai-config-v1';
   const MAX_PAGE_TEXT = 10000;
@@ -36,6 +36,9 @@
   const REQUEST_TIMEOUT_MS = 120000;
   const LAST_CLICK_KEY = 'webpage-guide-ai-last-click-v1';
   const LAST_CLICK_TTL_MS = 10 * 60 * 1000;
+  const ANSWER_CACHE_KEY = 'webpage-guide-ai-answer-cache-v1';
+  const ANSWER_CACHE_TTL_MS = 30 * 60 * 1000;
+  const ANSWER_CACHE_LIMIT = 12;
   const DEFAULT_CONFIG = {
     endpoint: 'https://api.openai.com/v1/responses',
     model: 'gpt-5.6'
@@ -67,55 +70,71 @@
       outline: 3px solid rgba(45, 133, 107, .35); outline-offset: 2px;
     }
     .guide-panel {
-      position: fixed; top: 16px; right: 16px; bottom: 16px; z-index: 2;
-      width: min(410px, calc(100vw - 32px)); display: flex; flex-direction: column;
-      overflow: hidden; color: #1c2d26; background: #f7faf8;
-      border: 1px solid #cfddd6; border-radius: 18px;
-      box-shadow: 0 22px 60px rgba(22, 46, 37, .2);
-      font: 14px/1.5 ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK SC", sans-serif;
+      position: fixed; inset: 0; z-index: 2;
+      display: grid; place-items: center;
+      padding: 28px;
+      background: rgba(18, 42, 32, .34);
+      backdrop-filter: blur(7px);
+      font: 14px/1.55 ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK SC", sans-serif;
     }
     .guide-panel[hidden], .guide-panel [hidden] { display: none !important; }
-    .guide-header {
-      display: flex; align-items: flex-start; justify-content: space-between; gap: 16px;
-      padding: 18px 18px 15px; background: #edf6f1; border-bottom: 1px solid #d5e4dd;
+    .guide-window {
+      width: min(860px, 100%); height: min(780px, calc(100vh - 56px));
+      display: flex; flex-direction: column; overflow: hidden;
+      color: #1d3028; background: #f7faf8;
+      border: 1px solid #cfddd6; border-radius: 24px;
+      box-shadow: 0 28px 80px rgba(13, 43, 31, .27);
     }
-    .guide-kicker { margin: 0 0 2px; color: #28745e; font-size: 10px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
-    .guide-header h1 { margin: 0; color: #153d30; font-size: 20px; line-height: 1.2; }
-    .guide-host { max-width: 250px; overflow: hidden; color: #668076; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
-    .guide-close { width: 36px; height: 36px; flex: 0 0 36px; margin: -4px -5px 0 0; color: #567068; background: transparent; border: 0; border-radius: 8px; cursor: pointer; font-size: 24px; line-height: 1; }
-    .guide-close:hover { color: #153d30; background: rgba(255,255,255,.7); }
-    .guide-body { min-height: 0; flex: 1; overflow-y: auto; padding: 15px; }
-    .guide-notice { margin-bottom: 13px; padding: 11px 12px; color: #785122; background: #fff5dd; border: 1px solid #eed9a7; border-radius: 10px; font-size: 12px; }
+    .guide-header {
+      display: flex; align-items: center; justify-content: space-between; gap: 22px;
+      padding: 22px 26px 20px; background: #f7fbf8; border-bottom: 1px solid #d9e7df;
+    }
+    .guide-header-copy { min-width: 0; }
+    .guide-kicker { margin: 0 0 4px; color: #2a7a60; font-size: 10px; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; }
+    .guide-header h1 { margin: 0; color: #163d2f; font-size: 22px; line-height: 1.15; letter-spacing: -.03em; }
+    .guide-subtitle { margin: 5px 0 0; color: #668077; font-size: 12px; }
+    .guide-host { max-width: 300px; margin-top: 7px; overflow: hidden; color: #779087; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+    .guide-header-tools { display: flex; align-items: center; gap: 8px; }
+    .guide-settings-open { min-height: 36px; padding: 0 11px; color: #45655a; background: #eef6f1; border: 1px solid #d6e6dd; border-radius: 9px; cursor: pointer; font-size: 11px; font-weight: 800; }
+    .guide-settings-open:hover { color: #153d30; background: #e1f0e7; }
+    .guide-close { width: 38px; height: 38px; flex: 0 0 38px; color: #567068; background: #eef6f1; border: 1px solid #d6e6dd; border-radius: 10px; cursor: pointer; font-size: 23px; line-height: 1; }
+    .guide-close:hover { color: #153d30; background: #e1f0e7; }
+    .guide-body { min-height: 0; flex: 1; overflow-y: auto; padding: 24px 26px; }
+    .guide-main, .guide-settings { width: min(760px, 100%); margin: 0 auto; }
+    .guide-notice { margin-bottom: 16px; padding: 12px 14px; color: #785122; background: #fff5dd; border: 1px solid #eed9a7; border-radius: 12px; font-size: 12px; }
     .guide-notice strong { display: block; margin-bottom: 3px; color: #684112; }
-    .guide-context { margin-bottom: 14px; padding: 11px 12px; background: #fff; border: 1px solid #dce8e2; border-radius: 10px; }
-    .guide-context-title { margin: 0 0 7px; color: #688077; font-size: 10px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; }
-    .guide-context-row { display: flex; align-items: flex-start; gap: 8px; margin-top: 5px; color: #4d655b; font-size: 12px; }
-    .guide-context-row strong { flex: 0 0 56px; color: #1f5140; font-weight: 700; }
-    .guide-context-row span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .guide-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 15px; }
-    .guide-action { min-height: 44px; padding: 8px 10px; color: #205c49; background: #e6f2ec; border: 1px solid #c8e1d4; border-radius: 9px; cursor: pointer; font-size: 12px; font-weight: 700; text-align: left; }
-    .guide-action:hover { background: #d8ecdf; border-color: #a9d1bd; }
-    .guide-messages { display: grid; gap: 10px; }
-    .guide-message { padding: 11px 12px; border-radius: 11px; overflow-wrap: anywhere; }
+    .guide-context { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 18px; }
+    .guide-context-card { min-width: 0; padding: 14px; background: #fff; border: 1px solid #dce8e2; border-radius: 13px; }
+    .guide-context-title { margin: 0 0 8px; color: #698078; font-size: 10px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; }
+    .guide-context-row { display: flex; align-items: flex-start; gap: 8px; min-height: 35px; color: #4d655b; font-size: 12px; }
+    .guide-context-row span { min-width: 0; display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+    .guide-context-action { min-height: 34px; margin-top: 9px; padding: 0 10px; color: #1e644d; background: #eef7f1; border: 1px solid #cce2d5; border-radius: 8px; cursor: pointer; font-size: 11px; font-weight: 800; }
+    .guide-context-action:hover { background: #e1f0e7; }
+    .guide-actions { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 20px; }
+    .guide-action { min-height: 70px; padding: 12px; color: #1d5944; background: #eaf5ee; border: 1px solid #cce2d5; border-radius: 12px; cursor: pointer; font-size: 12px; font-weight: 800; text-align: left; transition: transform .16s ease, background-color .16s ease, border-color .16s ease; }
+    .guide-action::after { content: "→"; display: block; margin-top: 7px; color: #79a390; font-size: 13px; }
+    .guide-action:hover { background: #dff0e6; border-color: #a9ceb9; transform: translateY(-2px); }
+    .guide-messages { display: grid; gap: 12px; }
+    .guide-message { padding: 13px 15px; border-radius: 13px; overflow-wrap: anywhere; }
     .guide-message.user { color: #235440; background: #e3f1e9; }
     .guide-message.assistant { color: #2e3e37; background: #fff; border: 1px solid #dce8e2; }
     .guide-message.pending { color: #668077; }
     .guide-message-label { display: block; margin-bottom: 5px; color: #6d857b; font-size: 10px; font-weight: 800; letter-spacing: .05em; text-transform: uppercase; }
-    .guide-message-body { font-size: 13px; line-height: 1.65; }
+    .guide-message-body { font-size: 13px; line-height: 1.7; }
     .guide-message-body h3, .guide-message-body h4 { margin: 9px 0 4px; color: #1d5542; font-size: 13px; }
     .guide-message-body h3:first-child, .guide-message-body h4:first-child { margin-top: 0; }
     .guide-message-body strong { color: #1e624b; }
     .guide-message-body code { padding: 1px 4px; color: #24513f; background: #eef5f0; border-radius: 4px; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
-    .guide-empty { padding: 19px 5px; color: #71857d; font-size: 12px; text-align: center; }
-    .guide-footer { padding: 12px 15px 15px; background: #eef6f1; border-top: 1px solid #d5e4dd; }
-    .guide-form { display: flex; align-items: flex-end; gap: 8px; }
-    .guide-input { min-height: 44px; flex: 1; resize: vertical; padding: 10px 11px; color: #24372f; background: #fff; border: 1px solid #cbded4; border-radius: 9px; outline: 0; font-size: 13px; }
-    .guide-send { min-width: 70px; min-height: 44px; padding: 0 12px; color: #fff; background: #1d6b57; border: 1px solid #1d6b57; border-radius: 9px; cursor: pointer; font-size: 12px; font-weight: 800; }
+    .guide-empty { padding: 24px 10px; color: #71857d; font-size: 13px; text-align: center; }
+    .guide-footer { padding: 18px 26px 20px; background: #eef6f1; border-top: 1px solid #d5e4dd; }
+    .guide-form { width: min(760px, 100%); display: flex; align-items: flex-end; gap: 10px; margin: 0 auto; }
+    .guide-input { min-height: 46px; flex: 1; resize: vertical; padding: 11px 12px; color: #24372f; background: #fff; border: 1px solid #cbded4; border-radius: 10px; outline: 0; font-size: 13px; }
+    .guide-send { min-width: 74px; min-height: 46px; padding: 0 14px; color: #fff; background: #1d6b57; border: 1px solid #1d6b57; border-radius: 10px; cursor: pointer; font-size: 12px; font-weight: 800; }
     .guide-send:hover { background: #155443; }
     .guide-send:disabled { opacity: .55; cursor: wait; }
-    .guide-footer-note { margin: 7px 2px 0; color: #71857d; font-size: 10px; }
+    .guide-footer-note { width: min(760px, 100%); margin: 7px auto 0; color: #71857d; font-size: 10px; }
     .guide-settings { display: grid; gap: 13px; }
-    .guide-settings h2 { margin: 0; color: #1d5542; font-size: 16px; }
+    .guide-settings h2 { margin: 0; color: #1d5542; font-size: 18px; }
     .guide-settings p { margin: -6px 0 0; color: #6b8178; font-size: 12px; }
     .guide-field { display: grid; gap: 5px; }
     .guide-field label { color: #45655a; font-size: 11px; font-weight: 800; }
@@ -124,11 +143,18 @@
     .guide-settings-actions button { min-height: 42px; padding: 0 14px; border-radius: 8px; cursor: pointer; font-size: 12px; font-weight: 800; }
     .guide-save { color: #fff; background: #1d6b57; border: 1px solid #1d6b57; }
     .guide-cancel { color: #45655a; background: #fff; border: 1px solid #cbded4; }
-    @media (max-width: 560px) {
-      .guide-trigger { right: 14px; bottom: 14px; }
-      .guide-panel { top: 8px; right: 8px; bottom: 8px; width: calc(100vw - 16px); border-radius: 15px; }
+    @media (max-width: 680px) {
+      .guide-panel { padding: 10px; }
+      .guide-window { height: calc(100vh - 20px); border-radius: 18px; }
+      .guide-header { padding: 18px; }
+      .guide-body { padding: 18px; }
+      .guide-footer { padding: 14px 18px 16px; }
+      .guide-context { grid-template-columns: 1fr; gap: 10px; }
+      .guide-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+      .guide-form { gap: 8px; }
+      .guide-send { min-width: 64px; }
     }
-  `;
+    `;
 
   let config = loadConfig();
   let sessionApiKey = '';
@@ -197,6 +223,43 @@
     try { sessionStorage.setItem(LAST_CLICK_KEY, JSON.stringify(value)); } catch (_) {}
   }
 
+  function hashText(value) {
+    let hash = 2166136261;
+    for (const character of String(value)) {
+      hash ^= character.charCodeAt(0);
+      hash = Math.imul(hash, 16777619);
+    }
+    return (hash >>> 0).toString(36);
+  }
+
+  function readAnswerCache(prompt) {
+    try {
+      const stored = sessionStorage.getItem(ANSWER_CACHE_KEY);
+      const entries = stored ? JSON.parse(stored) : [];
+      const now = Date.now();
+      const valid = Array.isArray(entries) ? entries.filter((entry) => now - entry.createdAt <= ANSWER_CACHE_TTL_MS) : [];
+      const key = hashText(`${config.endpoint}\n${config.model}\n${prompt}`);
+      const match = valid.find((entry) => entry.key === key);
+      if (valid.length !== entries.length) sessionStorage.setItem(ANSWER_CACHE_KEY, JSON.stringify(valid));
+      return match?.answer || '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function writeAnswerCache(prompt, answer) {
+    try {
+      const stored = sessionStorage.getItem(ANSWER_CACHE_KEY);
+      const entries = stored ? JSON.parse(stored) : [];
+      const key = hashText(`${config.endpoint}\n${config.model}\n${prompt}`);
+      const next = (Array.isArray(entries) ? entries : [])
+        .filter((entry) => entry.key !== key && Date.now() - entry.createdAt <= ANSWER_CACHE_TTL_MS)
+        .concat({ key, answer, createdAt: Date.now() })
+        .slice(-ANSWER_CACHE_LIMIT);
+      sessionStorage.setItem(ANSWER_CACHE_KEY, JSON.stringify(next));
+    } catch (_) {}
+  }
+
   function escapeHtml(value) {
     return String(value ?? '').replace(/[&<>"']/g, (character) => ({
       '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
@@ -259,6 +322,19 @@
     return [...images, ...videos].join('\n') || '无可读取的图片 alt、图注、音视频说明或字幕信息';
   }
 
+  function getStructuralContext() {
+    const regions = [
+      ['顶部导航', 'header, nav, [role="navigation"]'],
+      ['侧边栏或目录', 'aside, [role="complementary"]'],
+      ['主要内容', 'main, [role="main"], article'],
+      ['操作区', 'form, dialog, [role="dialog"]']
+    ];
+    return regions.map(([label, selector]) => {
+      const element = document.querySelector(selector);
+      return `${label}：${cleanInline(element?.innerText || '', 700) || '未找到'}`;
+    }).join('\n');
+  }
+
   function getVisibleControls() {
     return [...document.querySelectorAll('button, [role="button"], input[type="submit"], input[type="button"], a')]
       .filter((element) => {
@@ -304,6 +380,7 @@
       `页面标题：${cleanInline(document.title, 240) || '无'}`,
       `页面地址：${location.href}`,
       `网站说明：${cleanInline(getMetaDescription(), 500) || '无'}`,
+      `页面结构区块：\n${getStructuralContext()}`,
       `页面标题层级：${headings || '无'}`,
       `主要可见内容：\n${bodyText || '无'}`,
       `页面上的常见操作：\n${getVisibleControls() || '无'}`,
@@ -334,10 +411,10 @@
     const currentSelection = readSelectionText();
     if (currentSelection) lastSelection = currentSelection;
     const selection = currentSelection || lastSelection;
-    ui.selection.textContent = selection || '未选择文本';
+    ui.selection.textContent = selection || '还没有选择文字';
     ui.clicked.textContent = lastClicked
       ? `${lastClicked.name}${lastClicked.pageUrl && lastClicked.pageUrl !== location.href ? '（上一页记录）' : ''}`
-      : '还没有记录';
+      : '还没有点击控件';
     ui.selection.title = selection;
     ui.clicked.title = lastClicked?.name || '';
     ui.notice.hidden = Boolean(sessionApiKey || !/^https:\/\/api\.openai\.com\//i.test(config.endpoint));
@@ -386,16 +463,26 @@
     ui.messages.innerHTML = '<div class="guide-empty">先选择一个快捷操作，或直接输入你想知道的内容。</div>';
   }
 
-  function setPending(message, text) {
+  function setPending(message, text, fromCache = false) {
     message.classList.remove('pending');
+    message.querySelector('.guide-message-label').textContent = fromCache ? '网页助手 · 当前页面缓存' : '网页助手';
     const body = message.querySelector('.guide-message-body');
     body.innerHTML = formatAnswer(text);
   }
 
   function createPrompt(mode, question) {
     const pageContext = getPageContext();
+    if (mode === 'structure') {
+      return `请带用户快速看懂这个网页的结构。请分别说明顶部导航、侧边栏或目录、主要内容区、操作区、表单或弹窗入口各自负责什么，指出用户最应该先看哪里，以及页面上明显的下一步入口。只描述上下文中能确认的内容。\n\n网页信息：\n${pageContext}`;
+    }
     if (mode === 'selection') {
-      return `请解释下面这段网页文字。说明它的直白含义、关键术语、可能的前置条件，以及用户下一步可以怎么做。\n\n选中的文字：\n${getSelectionText()}\n\n网页背景：\n${pageContext}`;
+      return `请把用户选中的这段网页文字讲明白。说明它在当前页面中的作用、直白含义、关键术语、可能的前置条件和用户下一步可以怎么做。不要只做逐字翻译。\n\n选中的文字：\n${getSelectionText()}\n\n网页背景：\n${pageContext}`;
+    }
+    if (mode === 'site') {
+      return `请用简洁但具体的方式介绍这个网站或当前页面。说明它主要服务什么人、解决什么问题、当前页面提供了什么内容或功能、用户可以完成哪些事情，以及使用时需要留意什么。网页信息不足的地方要明确说明。\n\n网页信息：\n${pageContext}`;
+    }
+    if (mode === 'advice') {
+      return `请根据当前网页内容给出下一步建议。先判断用户来到这个页面最可能想完成什么，再给出一条推荐路径和一到两条替代方案，标出需要确认的账号、付款、授权、删除、提交等操作。不要替用户执行操作。\n\n网页信息：\n${pageContext}\n\n当前选中文本：\n${getSelectionText() || '无'}\n\n最近点击的控件：\n${lastClicked?.detail || '无'}`;
     }
     if (mode === 'element') {
       return `请解释用户最近点击的网页控件可能有什么作用。说明它会做什么、需要什么前置条件、可能带来的影响，以及建议的操作步骤。如果无法从上下文确认，请列出最可能的两种解释和核实方法。\n\n控件信息：\n${lastClicked?.detail || '无'}\n点击所在页面：${lastClicked?.pageUrl || location.href}\n\n网页背景：\n${pageContext}`;
@@ -403,7 +490,7 @@
     if (mode === 'question') {
       return `用户针对当前网页提出了这个问题：\n${question}\n\n请结合网页信息回答，并在最后给出可执行的建议或方案。\n\n网页背景：\n${pageContext}\n\n当前选中文本：\n${getSelectionText() || '无'}\n\n最近点击的控件：\n${lastClicked?.detail || '无'}`;
     }
-    return `请分析这个网页，帮助第一次访问的用户理解它。请按以下顺序回答：\n1. 这是做什么的网站或页面\n2. 当前页面的主要内容和重点\n3. 用户可以完成哪些事情\n4. 重要按钮、链接或流程的作用\n5. 给用户的下一步建议和可选方案\n如果页面内容不足，请明确指出需要用户补充什么。\n\n网页背景：\n${pageContext}`;
+    return `请结合当前网页回答用户的问题，并给出可执行的下一步建议。\n\n网页背景：\n${pageContext}`;
   }
 
   function extractResponseText(data) {
@@ -488,15 +575,23 @@
 
   async function runAction(mode, question = '') {
     const prompt = createPrompt(mode, question);
-    const label = mode === 'page' ? '解释这个网页' : mode === 'selection' ? '解释选中文本' : mode === 'element' ? '解释最近点击' : question;
+    const labels = { structure: '看页面结构', selection: '看懂这段话', site: '了解这个网站', advice: '给我下一步建议', element: '说明最近点击的作用' };
+    const label = labels[mode] || question;
     openPanel();
     ui.send.disabled = true;
     appendMessage('user', label);
     const pending = appendMessage('assistant', '', true);
     const serial = ++requestSerial;
+    const cachedAnswer = readAnswerCache(prompt);
+    if (cachedAnswer) {
+      setPending(pending, cachedAnswer, true);
+      ui.send.disabled = false;
+      return;
+    }
     try {
       const answer = await requestAI(prompt);
       if (serial !== requestSerial) return;
+      writeAnswerCache(prompt, answer);
       setPending(pending, answer);
     } catch (error) {
       if (serial !== requestSerial) return;
@@ -513,29 +608,34 @@
     shadow = host.attachShadow({ mode: 'open' });
     shadow.innerHTML = `<style>${css}</style>
       <button class="guide-trigger" type="button" aria-label="打开网页助手" aria-expanded="false">✦</button>
-      <aside class="guide-panel" hidden aria-label="网页助手">
-        <header class="guide-header">
-          <div><p class="guide-kicker">Webpage Guide AI</p><h1>网页助手</h1><div class="guide-host"></div></div>
-          <button class="guide-close" type="button" aria-label="关闭">×</button>
-        </header>
-        <div class="guide-body">
-          <div class="guide-main">
-            <div class="guide-notice" hidden><strong>还没有配置 API key</strong><span>页面内容会发送到你设置的 AI 接口。打开设置后填写 key，key 只保留在当前页面。</span></div>
-            <div class="guide-context"><p class="guide-context-title">当前上下文</p><div class="guide-context-row"><strong>选中文本</strong><span class="guide-selection"></span></div><div class="guide-context-row"><strong>最近点击</strong><span class="guide-clicked"></span></div></div>
-            <div class="guide-actions"><button class="guide-action" data-action="page" type="button">解释这个网页</button><button class="guide-action" data-action="selection" type="button">解释选中文本</button><button class="guide-action" data-action="element" type="button">解释最近点击</button><button class="guide-action" data-action="settings" type="button">接口设置</button></div>
-            <div class="guide-messages" role="log" aria-live="polite"></div>
+      <aside class="guide-panel" hidden aria-label="页面导览" role="dialog" aria-modal="true">
+        <div class="guide-window">
+          <header class="guide-header">
+            <div class="guide-header-copy"><p class="guide-kicker">Webpage Guide AI</p><h1>页面导览</h1><p class="guide-subtitle">看懂当前页面，再决定下一步</p><div class="guide-host"></div></div>
+            <div class="guide-header-tools"><button class="guide-settings-open" data-action="settings" type="button">设置</button><button class="guide-close" type="button" aria-label="关闭">×</button></div>
+          </header>
+          <div class="guide-body">
+            <div class="guide-main">
+              <div class="guide-notice" hidden><strong>还没有连接 AI</strong><span>页面内容会发送到你设置的 AI 接口。打开接口设置后填写 key，key 只保留在当前页面。</span></div>
+              <div class="guide-context">
+                <div class="guide-context-card"><p class="guide-context-title">你刚才选中的内容</p><div class="guide-context-row"><span class="guide-selection"></span></div><button class="guide-context-action" data-action="selection" type="button">看懂这段话</button></div>
+                <div class="guide-context-card"><p class="guide-context-title">最近操作的控件</p><div class="guide-context-row"><span class="guide-clicked"></span></div><button class="guide-context-action" data-action="element" type="button">说明它的作用</button></div>
+              </div>
+              <div class="guide-actions"><button class="guide-action" data-action="structure" type="button">看页面结构</button><button class="guide-action" data-action="selection" type="button">看懂这段话</button><button class="guide-action" data-action="site" type="button">了解这个网站</button><button class="guide-action" data-action="advice" type="button">给我下一步建议</button></div>
+              <div class="guide-messages" role="log" aria-live="polite"></div>
+            </div>
+            <form class="guide-settings" hidden>
+              <h2>接口设置</h2>
+              <p>支持 OpenAI Responses API，也支持 OpenAI 兼容的 Chat Completions 地址。</p>
+              <div class="guide-field"><label for="guide-endpoint">接口地址</label><input id="guide-endpoint" autocomplete="url" spellcheck="false"></div>
+              <div class="guide-field"><label for="guide-model">模型名称</label><input id="guide-model" autocomplete="off" spellcheck="false"></div>
+              <div class="guide-field"><label for="guide-api-key">API key</label><input id="guide-api-key" type="password" autocomplete="off" spellcheck="false"></div>
+              <div class="guide-settings-actions"><button class="guide-save" type="submit">保存并返回</button><button class="guide-cancel" data-action="cancel-settings" type="button">取消</button></div>
+              <p>接口地址和模型会保存在浏览器设置中。API key 只保留在当前页面，刷新后需要重新输入。</p>
+            </form>
           </div>
-          <form class="guide-settings" hidden>
-            <h2>接口设置</h2>
-            <p>支持 OpenAI Responses API，也支持 OpenAI 兼容的 Chat Completions 地址。</p>
-            <div class="guide-field"><label for="guide-endpoint">接口地址</label><input id="guide-endpoint" autocomplete="url" spellcheck="false"></div>
-            <div class="guide-field"><label for="guide-model">模型名称</label><input id="guide-model" autocomplete="off" spellcheck="false"></div>
-            <div class="guide-field"><label for="guide-api-key">API key</label><input id="guide-api-key" type="password" autocomplete="off" spellcheck="false"></div>
-            <div class="guide-settings-actions"><button class="guide-save" type="submit">保存并返回</button><button class="guide-cancel" data-action="cancel-settings" type="button">取消</button></div>
-            <p>接口地址和模型会保存在浏览器设置中。API key 只保留在当前页面，刷新后需要重新输入。</p>
-          </form>
+          <footer class="guide-footer"><form class="guide-form"><textarea class="guide-input" rows="2" placeholder="例如：这个页面适合做什么？我下一步该怎么做？"></textarea><button class="guide-send" type="submit">发送</button></form><p class="guide-footer-note">按 Enter 发送，Shift + Enter 换行。相同页面问题在当前标签页缓存 30 分钟。</p></footer>
         </div>
-        <footer class="guide-footer"><form class="guide-form"><textarea class="guide-input" rows="2" placeholder="输入你想了解的问题…"></textarea><button class="guide-send" type="submit">发送</button></form><p class="guide-footer-note">回答基于当前页面可见内容，请自行核对关键决定。</p></footer>
       </aside>`;
     document.documentElement.appendChild(host);
     ui = {
@@ -561,15 +661,18 @@
     updateContext();
     ui.trigger.addEventListener('click', openPanel);
     ui.close.addEventListener('click', closePanel);
+    ui.panel.addEventListener('click', (event) => {
+      if (event.target === ui.panel) closePanel();
+    });
     shadow.querySelectorAll('[data-action]').forEach((button) => button.addEventListener('click', () => {
       const action = button.dataset.action;
-      if (action === 'page') runAction('page');
+      if (action === 'structure') runAction('structure');
       if (action === 'selection') {
         if (!getSelectionText()) { appendMessage('assistant', '请先在网页中选择一段文字，再点击“解释选中文本”。'); return; }
         runAction('selection');
       }
       if (action === 'element') {
-        if (!lastClicked) { appendMessage('assistant', '还没有记录到按钮或链接。请先点击网页中的控件，再打开助手。'); return; }
+        if (!lastClicked) { appendMessage('assistant', '还没有记录到按钮或链接。先点击网页中的控件，再点“说明它的作用”。'); return; }
         runAction('element');
       }
       if (action === 'settings') showSettings();
@@ -581,6 +684,11 @@
       if (!question) return;
       ui.input.value = '';
       runAction('question', question);
+    });
+    ui.input.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+      event.preventDefault();
+      ui.form.requestSubmit();
     });
     ui.settings.addEventListener('submit', (event) => {
       event.preventDefault();
