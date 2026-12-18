@@ -2,10 +2,10 @@
 // @name         网页助手 AI
 // @name:en      Webpage Guide AI
 // @namespace    https://scripts.fulafu.com/
-// @version      1.2.0
-// @lastUpdated  2026-12-18 22:14
-// @description  看懂网页结构、网站内容、选中文本和控件作用，并获得下一步建议；支持当前会话缓存和自定义 AI 接口。
-// @description:en Map webpage structure, explain site content, selected text, and controls, then suggest practical next steps with session caching and a configurable AI endpoint.
+// @version      1.3.0
+// @lastUpdated  2026-12-18 22:22
+// @description  看懂网页结构、网站内容、选中文本和控件作用，并获得下一步建议；支持回答缓存和持久化接口设置。
+// @description:en Map webpage structure, explain site content, selected text, and controls, then suggest practical next steps with answer caching and persistent AI settings.
 // @author       ZhangNingYA
 // @homepageURL  https://scripts.fulafu.com/scripts/webpage-guide-ai/
 // @supportURL   https://github.com/ZhangNingYA/userscripts/issues
@@ -25,8 +25,8 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '1.2.0';
-  const SCRIPT_RELEASED_AT = '2026-12-18 22:14:12 UTC+8';
+  const SCRIPT_VERSION = '1.3.0';
+  const SCRIPT_RELEASED_AT = '2026-12-18 22:22:00 UTC+8';
   const ROOT_ID = 'webpage-guide-ai-root';
   const STORAGE_KEY = 'webpage-guide-ai-config-v1';
   const MAX_PAGE_TEXT = 10000;
@@ -90,10 +90,9 @@
       padding: 22px 26px 20px; background: #f7fbf8; border-bottom: 1px solid #d9e7df;
     }
     .guide-header-copy { min-width: 0; }
-    .guide-kicker { margin: 0 0 4px; color: #2a7a60; font-size: 10px; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; }
     .guide-header h1 { margin: 0; color: #163d2f; font-size: 22px; line-height: 1.15; letter-spacing: -.03em; }
-    .guide-subtitle { margin: 5px 0 0; color: #668077; font-size: 12px; }
-    .guide-host { max-width: 300px; margin-top: 7px; overflow: hidden; color: #779087; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+    .guide-location { margin: 7px 0 0; color: #668077; font-size: 12px; }
+    .guide-host { max-width: 360px; color: #315f4e; font-weight: 750; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; white-space: nowrap; }
     .guide-header-tools { display: flex; align-items: center; gap: 8px; }
     .guide-settings-open { min-height: 36px; padding: 0 11px; color: #45655a; background: #eef6f1; border: 1px solid #d6e6dd; border-radius: 9px; cursor: pointer; font-size: 11px; font-weight: 800; }
     .guide-settings-open:hover { color: #153d30; background: #e1f0e7; }
@@ -157,7 +156,7 @@
     `;
 
   let config = loadConfig();
-  let sessionApiKey = '';
+  let sessionApiKey = config.apiKey;
   let host = null;
   let shadow = null;
   let ui = null;
@@ -190,17 +189,19 @@
       const parsed = typeof stored === 'string' ? JSON.parse(stored) : stored;
       return {
         endpoint: String(parsed?.endpoint || DEFAULT_CONFIG.endpoint).trim(),
-        model: String(parsed?.model || DEFAULT_CONFIG.model).trim()
+        model: String(parsed?.model || DEFAULT_CONFIG.model).trim(),
+        apiKey: String(parsed?.apiKey || '').trim()
       };
     } catch (_) {
-      return { ...DEFAULT_CONFIG };
+      return { ...DEFAULT_CONFIG, apiKey: '' };
     }
   }
 
   function saveConfig(nextConfig) {
     config = {
       endpoint: String(nextConfig.endpoint || DEFAULT_CONFIG.endpoint).trim(),
-      model: String(nextConfig.model || DEFAULT_CONFIG.model).trim()
+      model: String(nextConfig.model || DEFAULT_CONFIG.model).trim(),
+      apiKey: String(nextConfig.apiKey || '').trim()
     };
     safeWrite(STORAGE_KEY, JSON.stringify(config));
   }
@@ -611,12 +612,12 @@
       <aside class="guide-panel" hidden aria-label="页面导览" role="dialog" aria-modal="true">
         <div class="guide-window">
           <header class="guide-header">
-            <div class="guide-header-copy"><p class="guide-kicker">Webpage Guide AI</p><h1>页面导览</h1><p class="guide-subtitle">看懂当前页面，再决定下一步</p><div class="guide-host"></div></div>
+            <div class="guide-header-copy"><h1>页面导览</h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
             <div class="guide-header-tools"><button class="guide-settings-open" data-action="settings" type="button">设置</button><button class="guide-close" type="button" aria-label="关闭">×</button></div>
           </header>
           <div class="guide-body">
             <div class="guide-main">
-              <div class="guide-notice" hidden><strong>还没有连接 AI</strong><span>页面内容会发送到你设置的 AI 接口。打开接口设置后填写 key，key 只保留在当前页面。</span></div>
+              <div class="guide-notice" hidden><strong>还没有连接 AI</strong><span>打开接口设置填写 API key。设置会保存在用户脚本管理器中，之后打开其他网站会继续使用。</span></div>
               <div class="guide-context">
                 <div class="guide-context-card"><p class="guide-context-title">你刚才选中的内容</p><div class="guide-context-row"><span class="guide-selection"></span></div><button class="guide-context-action" data-action="selection" type="button">看懂这段话</button></div>
                 <div class="guide-context-card"><p class="guide-context-title">最近操作的控件</p><div class="guide-context-row"><span class="guide-clicked"></span></div><button class="guide-context-action" data-action="element" type="button">说明它的作用</button></div>
@@ -631,7 +632,7 @@
               <div class="guide-field"><label for="guide-model">模型名称</label><input id="guide-model" autocomplete="off" spellcheck="false"></div>
               <div class="guide-field"><label for="guide-api-key">API key</label><input id="guide-api-key" type="password" autocomplete="off" spellcheck="false"></div>
               <div class="guide-settings-actions"><button class="guide-save" type="submit">保存并返回</button><button class="guide-cancel" data-action="cancel-settings" type="button">取消</button></div>
-              <p>接口地址和模型会保存在浏览器设置中。API key 只保留在当前页面，刷新后需要重新输入。</p>
+              <p>接口地址、模型和 API key 会保存在用户脚本管理器的本地存储中，脚本更新和切换网站后会继续使用。</p>
             </form>
           </div>
           <footer class="guide-footer"><form class="guide-form"><textarea class="guide-input" rows="2" placeholder="例如：这个页面适合做什么？我下一步该怎么做？"></textarea><button class="guide-send" type="submit">发送</button></form><p class="guide-footer-note">按 Enter 发送，Shift + Enter 换行。相同页面问题在当前标签页缓存 30 分钟。</p></footer>
@@ -692,10 +693,10 @@
     });
     ui.settings.addEventListener('submit', (event) => {
       event.preventDefault();
-      saveConfig({ endpoint: ui.endpoint.value, model: ui.model.value });
-      sessionApiKey = ui.apiKey.value.trim();
+      saveConfig({ endpoint: ui.endpoint.value, model: ui.model.value, apiKey: ui.apiKey.value });
+      sessionApiKey = config.apiKey;
       showMainView();
-      appendMessage('assistant', '接口设置已保存。你可以开始分析当前网页。');
+      appendMessage('assistant', '设置已保存。之后打开其他网站会继续使用这组接口配置。');
     });
     if (typeof GM_registerMenuCommand === 'function') GM_registerMenuCommand('网页助手：打开接口设置', showSettings);
     document.addEventListener('click', captureClick, true);
