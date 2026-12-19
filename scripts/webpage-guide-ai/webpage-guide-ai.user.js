@@ -2,8 +2,8 @@
 // @name         网页助手 AI
 // @name:en      Webpage Guide AI
 // @namespace    https://scripts.fulafu.com/
-// @version      1.8.0
-// @lastUpdated  2026-12-19 14:42
+// @version      1.9.0
+// @lastUpdated  2026-12-19 14:48
 // @description  看懂网页结构、网站内容、选中文本和控件作用，并获得下一步建议；支持回答缓存和持久化接口设置。
 // @description:en Map webpage structure, explain site content, selected text, and controls, then suggest practical next steps with answer caching and persistent AI settings.
 // @author       ZhangNingYA
@@ -25,8 +25,8 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '1.8.0';
-  const SCRIPT_RELEASED_AT = '2026-12-19 14:42:00 UTC+8';
+  const SCRIPT_VERSION = '1.9.0';
+  const SCRIPT_RELEASED_AT = '2026-12-19 14:48:00 UTC+8';
   const ROOT_ID = 'webpage-guide-ai-root';
   const STORAGE_KEY = 'webpage-guide-ai-config-v1';
   const MAX_PAGE_TEXT = 10000;
@@ -73,18 +73,18 @@
     }
     .guide-panel {
       position: fixed; inset: 0; z-index: 2;
-      display: grid; place-items: center;
+      display: block;
       padding: 28px;
       background: transparent;
       pointer-events: none;
       font: 14px/1.55 ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK SC", sans-serif;
     }
-    .guide-panel.position-left { justify-items: start; }
-    .guide-panel.position-right { justify-items: end; }
+    .guide-panel.position-left .guide-window { left: 28px; right: auto; transform: translateY(-50%); }
+    .guide-panel.position-right .guide-window { right: 28px; left: auto; transform: translateY(-50%); }
     .guide-panel[hidden], .guide-panel [hidden] { display: none !important; }
     .guide-window {
       width: min(860px, 100%); height: min(780px, calc(100vh - 56px));
-      position: relative;
+      position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
       display: flex; flex-direction: column; overflow: hidden;
       color: #172b4d; background: #ffffff;
       border: 1px solid #d7e0ea; border-radius: 24px;
@@ -94,10 +94,10 @@
     .guide-window.expanded { width: min(1120px, 100%); height: min(900px, calc(100vh - 32px)); }
     .guide-resize-handle { position: absolute; right: 4px; bottom: 4px; width: 22px; height: 22px; cursor: nwse-resize; touch-action: none; }
     .guide-resize-handle::after { content: ""; position: absolute; right: 2px; bottom: 2px; width: 10px; height: 10px; border-right: 2px solid #60a5fa; border-bottom: 2px solid #60a5fa; opacity: .75; }
-    .guide-window.expanded .guide-resize-handle { display: none; }
     .guide-header {
       display: flex; align-items: center; justify-content: space-between; gap: 22px;
       padding: 22px 26px 20px; background: #f8fafc; border-bottom: 1px solid #d9e2ec;
+      cursor: move; touch-action: none;
     }
     .guide-header-copy { min-width: 0; }
     .guide-header h1 { margin: 0; color: #102a43; font-size: 22px; line-height: 1.15; letter-spacing: -.03em; }
@@ -176,6 +176,8 @@
       .guide-panel { padding: 10px; }
       .guide-window { height: calc(100vh - 20px); border-radius: 18px; }
       .guide-window.expanded { width: 100%; height: calc(100vh - 20px); }
+      .guide-panel.position-left .guide-window { left: 10px; }
+      .guide-panel.position-right .guide-window { right: 10px; }
       .guide-resize-handle { right: 2px; bottom: 2px; }
       .guide-header { padding: 18px; }
       .guide-body { padding: 18px; }
@@ -247,10 +249,12 @@
         position: ['center', 'left', 'right'].includes(parsed?.position) ? parsed.position : 'center',
         expanded: Boolean(parsed?.expanded),
         width: Number.isFinite(parsed?.width) ? parsed.width : 0,
-        height: Number.isFinite(parsed?.height) ? parsed.height : 0
+        height: Number.isFinite(parsed?.height) ? parsed.height : 0,
+        x: Number.isFinite(parsed?.x) ? parsed.x : null,
+        y: Number.isFinite(parsed?.y) ? parsed.y : null
       };
     } catch (_) {
-      return { position: 'center', expanded: false, width: 0, height: 0 };
+      return { position: 'center', expanded: false, width: 0, height: 0, x: null, y: null };
     }
   }
 
@@ -593,6 +597,22 @@
     ui.panel.classList.toggle('position-left', layout.position === 'left');
     ui.panel.classList.toggle('position-right', layout.position === 'right');
     ui.window.classList.toggle('expanded', layout.expanded);
+    if (Number.isFinite(layout.x) && Number.isFinite(layout.y)) {
+      const currentRect = ui.window.getBoundingClientRect();
+      const maxX = Math.max(0, window.innerWidth - currentRect.width);
+      const maxY = Math.max(0, window.innerHeight - currentRect.height);
+      layout.x = Math.min(Math.max(layout.x, 0), maxX);
+      layout.y = Math.min(Math.max(layout.y, 0), maxY);
+      ui.window.style.left = `${layout.x}px`;
+      ui.window.style.top = `${layout.y}px`;
+      ui.window.style.right = 'auto';
+      ui.window.style.transform = 'none';
+    } else {
+      ui.window.style.removeProperty('left');
+      ui.window.style.removeProperty('top');
+      ui.window.style.removeProperty('right');
+      ui.window.style.removeProperty('transform');
+    }
     if (layout.expanded) {
       ui.window.style.removeProperty('width');
       ui.window.style.removeProperty('height');
@@ -609,12 +629,6 @@
     ui.expand.setAttribute('aria-label', ui.expand.title);
   }
 
-  function setPanelPosition(position) {
-    layout.position = ['center', 'left', 'right'].includes(position) ? position : 'center';
-    saveLayout();
-    applyLayout();
-  }
-
   function toggleExpanded() {
     layout.expanded = !layout.expanded;
     saveLayout();
@@ -622,9 +636,45 @@
     openPanel();
   }
 
-  function startResize(event) {
-    if (layout.expanded || event.button > 0) return;
+  function startDrag(event) {
+    if (event.button > 0) return;
+    const target = event.target instanceof Element ? event.target : event.target?.parentElement;
+    if (target?.closest('button, input, textarea, select, a')) return;
     event.preventDefault();
+    const startRect = ui.window.getBoundingClientRect();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const pointerId = event.pointerId;
+    const move = (moveEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
+      moveEvent.preventDefault();
+      layout.position = 'center';
+      layout.x = startRect.left + moveEvent.clientX - startX;
+      layout.y = startRect.top + moveEvent.clientY - startY;
+      applyLayout();
+    };
+    const end = (endEvent) => {
+      if (endEvent.pointerId !== pointerId) return;
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+      saveLayout();
+    };
+    window.addEventListener('pointermove', move, { passive: false });
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+  }
+
+  function startResize(event) {
+    if (event.button > 0) return;
+    event.preventDefault();
+    const initialRect = ui.window.getBoundingClientRect();
+    if (layout.expanded) {
+      layout.expanded = false;
+      layout.width = initialRect.width;
+      layout.height = initialRect.height;
+      applyLayout();
+    }
     const startRect = ui.window.getBoundingClientRect();
     const startX = event.clientX;
     const startY = event.clientY;
@@ -824,11 +874,7 @@
   function handleShortcut(event) {
     if (!event.ctrlKey || !event.altKey || event.shiftKey || event.metaKey || event.isComposing || isEditableTarget(event.target)) return;
     const key = event.key.toLowerCase();
-    const action = {
-      a: () => toggleExpanded(),
-      '[': () => setPanelPosition('left'),
-      ']': () => setPanelPosition('right')
-    }[key];
+    const action = key === 'a' ? () => toggleExpanded() : null;
     if (!action) return;
     event.preventDefault();
     action();
@@ -868,7 +914,7 @@
               <p>接口地址、模型和 API key 会保存在用户脚本管理器的本地存储中，脚本更新和切换网站后会继续使用。</p>
             </form>
           </div>
-          <footer class="guide-footer"><form class="guide-form"><textarea class="guide-input" rows="2" placeholder="例如：这个页面适合做什么？我下一步该怎么做？"></textarea><button class="guide-send" type="submit">发送</button></form><p class="guide-footer-note">Enter 发送，Shift + Enter 换行。Ctrl + Alt + A 缩放，Ctrl + Alt + [ / ] 调整位置。拖动右下角调整窗口大小。</p></footer>
+          <footer class="guide-footer"><form class="guide-form"><textarea class="guide-input" rows="2" placeholder="例如：这个页面适合做什么？我下一步该怎么做？"></textarea><button class="guide-send" type="submit">发送</button></form><p class="guide-footer-note">Enter 发送，Shift + Enter 换行。Ctrl + Alt + A 缩放。拖动标题栏移动窗口，拖动右下角调整大小。</p></footer>
           <div class="guide-resize-handle" role="separator" aria-label="拖动调整窗口大小"></div>
         </div>
       </aside>`;
@@ -902,6 +948,7 @@
     ui.close.addEventListener('click', closePanel);
     shadow.querySelector('[data-window-action="minimize"]').addEventListener('click', closePanel);
     ui.expand.addEventListener('click', toggleExpanded);
+    shadow.querySelector('.guide-header').addEventListener('pointerdown', startDrag);
     ui.resize.addEventListener('pointerdown', startResize);
     ui.panel.addEventListener('click', (event) => {
       if (event.target === ui.panel) closePanel();
