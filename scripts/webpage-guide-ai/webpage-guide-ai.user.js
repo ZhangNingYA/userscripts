@@ -2,8 +2,8 @@
 // @name         网页助手 AI
 // @name:en      Webpage Guide AI
 // @namespace    https://scripts.fulafu.com/
-// @version      1.7.0
-// @lastUpdated  2026-12-19 14:30
+// @version      1.8.0
+// @lastUpdated  2026-12-19 14:42
 // @description  看懂网页结构、网站内容、选中文本和控件作用，并获得下一步建议；支持回答缓存和持久化接口设置。
 // @description:en Map webpage structure, explain site content, selected text, and controls, then suggest practical next steps with answer caching and persistent AI settings.
 // @author       ZhangNingYA
@@ -25,8 +25,8 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '1.7.0';
-  const SCRIPT_RELEASED_AT = '2026-12-19 14:30:00 UTC+8';
+  const SCRIPT_VERSION = '1.8.0';
+  const SCRIPT_RELEASED_AT = '2026-12-19 14:42:00 UTC+8';
   const ROOT_ID = 'webpage-guide-ai-root';
   const STORAGE_KEY = 'webpage-guide-ai-config-v1';
   const MAX_PAGE_TEXT = 10000;
@@ -55,7 +55,7 @@
   ].join('\n');
 
   const css = `
-    :host { all: initial; }
+    :host { all: initial; position: fixed !important; inset: 0 !important; z-index: 2147483647 !important; display: block !important; pointer-events: none !important; isolation: isolate !important; }
     *, *::before, *::after { box-sizing: border-box; }
     button, input, textarea { font: inherit; }
     button { -webkit-tap-highlight-color: transparent; }
@@ -838,6 +838,7 @@
     if (document.getElementById(ROOT_ID)) return;
     host = document.createElement('div');
     host.id = ROOT_ID;
+    host.setAttribute('style', 'position:fixed!important;inset:0!important;z-index:2147483647!important;display:block!important;pointer-events:none!important;isolation:isolate!important;');
     shadow = host.attachShadow({ mode: 'open' });
     shadow.innerHTML = `<style>${css}</style>
       <button class="guide-trigger" type="button" aria-label="打开网页助手" aria-expanded="false">✦</button>
