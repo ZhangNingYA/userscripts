@@ -2,8 +2,8 @@
 // @name         网页助手 AI
 // @name:en      Webpage Guide AI
 // @namespace    https://scripts.fulafu.com/
-// @version      1.10.0
-// @lastUpdated  2026-12-19 14:52
+// @version      1.11.0
+// @lastUpdated  2026-12-19 14:58
 // @description  看懂网页结构、网站内容、选中文本和控件作用，并获得下一步建议；支持回答缓存和持久化接口设置。
 // @description:en Map webpage structure, explain site content, selected text, and controls, then suggest practical next steps with answer caching and persistent AI settings.
 // @author       ZhangNingYA
@@ -25,8 +25,8 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '1.10.0';
-  const SCRIPT_RELEASED_AT = '2026-12-19 14:52:00 UTC+8';
+  const SCRIPT_VERSION = '1.11.0';
+  const SCRIPT_RELEASED_AT = '2026-12-19 14:58:00 UTC+8';
   const ROOT_ID = 'webpage-guide-ai-root';
   const STORAGE_KEY = 'webpage-guide-ai-config-v1';
   const MAX_PAGE_TEXT = 10000;
@@ -570,10 +570,10 @@
     const currentSelection = readSelectionText();
     if (currentSelection) lastSelection = currentSelection;
     const selection = currentSelection || lastSelection;
-    ui.selection.textContent = selection || '还没有选择文字';
+    ui.selection.textContent = selection || '未选择文字';
     ui.clicked.textContent = lastClicked
       ? `${lastClicked.name}${lastClicked.pageUrl && lastClicked.pageUrl !== location.href ? '（上一页记录）' : ''}`
-      : '还没有点击控件';
+      : '未点击控件';
     ui.selection.title = selection;
     ui.clicked.title = lastClicked?.name || '';
     ui.notice.hidden = Boolean(sessionApiKey || !/^https:\/\/api\.openai\.com\//i.test(config.endpoint));
@@ -729,19 +729,19 @@
   function appendMessage(role, text, pending = false) {
     const message = document.createElement('div');
     message.className = `guide-message ${role}${pending ? ' pending' : ''}`;
-    message.innerHTML = `<span class="guide-message-label">${role === 'user' ? '你的问题' : '网页助手'}</span><div class="guide-message-body">${pending ? '正在整理页面信息…' : formatAnswer(text)}</div>`;
+    message.innerHTML = `<span class="guide-message-label">${role === 'user' ? '你的问题' : '助手'}</span><div class="guide-message-body">${pending ? '处理中…' : formatAnswer(text)}</div>`;
     ui.messages.appendChild(message);
     ui.messages.scrollTop = ui.messages.scrollHeight;
     return message;
   }
 
   function addEmptyState() {
-    ui.messages.innerHTML = '<div class="guide-empty">先选择一个快捷操作，或直接输入你想知道的内容。</div>';
+    ui.messages.innerHTML = '<div class="guide-empty">选择功能，或直接提问。</div>';
   }
 
   function setPending(message, text, fromCache = false) {
     message.classList.remove('pending');
-    message.querySelector('.guide-message-label').textContent = fromCache ? '网页助手 · 当前页面缓存' : '网页助手';
+    message.querySelector('.guide-message-label').textContent = fromCache ? '助手 · 缓存' : '助手';
     const body = message.querySelector('.guide-message-body');
     body.innerHTML = formatAnswer(text);
   }
@@ -851,7 +851,7 @@
 
   async function runAction(mode, question = '') {
     const prompt = createPrompt(mode, question);
-    const labels = { structure: '看页面结构', selection: '看懂这段话', site: '了解这个网站', advice: '给我下一步建议', element: '说明最近点击的作用' };
+    const labels = { structure: '页面结构', selection: '选中文本', site: '网站详情', advice: '下一步建议', element: '最近点击' };
     const label = labels[mode] || question;
     openPanel();
     ui.send.disabled = true;
@@ -871,7 +871,7 @@
       setPending(pending, answer);
     } catch (error) {
       if (serial !== requestSerial) return;
-      setPending(pending, `${error.message}\n\n可以打开“设置”检查接口地址、模型和 API key。`);
+      setPending(pending, `${error.message}\n\n请检查设置后重试。`);
     } finally {
       if (serial === requestSerial) ui.send.disabled = false;
     }
@@ -907,25 +907,25 @@
           </header>
           <div class="guide-body">
             <div class="guide-main">
-              <div class="guide-notice" hidden><strong>还没有连接 AI</strong><span>打开接口设置填写 API key。设置会保存在用户脚本管理器中，之后打开其他网站会继续使用。</span></div>
+              <div class="guide-notice" hidden><strong>未设置 API key</strong><span>打开设置填写，自动保存。</span></div>
               <div class="guide-context">
-                <div class="guide-context-card"><p class="guide-context-title">你刚才选中的内容</p><div class="guide-context-row"><span class="guide-selection"></span></div><button class="guide-context-action" data-action="selection" type="button">看懂这段话</button></div>
-                <div class="guide-context-card"><p class="guide-context-title">最近操作的控件</p><div class="guide-context-row"><span class="guide-clicked"></span></div><button class="guide-context-action" data-action="element" type="button">说明它的作用</button></div>
+                <div class="guide-context-card"><p class="guide-context-title">选中内容</p><div class="guide-context-row"><span class="guide-selection"></span></div><button class="guide-context-action" data-action="selection" type="button">分析</button></div>
+                <div class="guide-context-card"><p class="guide-context-title">最近点击</p><div class="guide-context-row"><span class="guide-clicked"></span></div><button class="guide-context-action" data-action="element" type="button">看作用</button></div>
               </div>
-              <div class="guide-actions"><button class="guide-action" data-action="structure" type="button">看页面结构</button><button class="guide-action" data-action="selection" type="button">看懂这段话</button><button class="guide-action" data-action="site" type="button">了解这个网站</button><button class="guide-action" data-action="advice" type="button">给我下一步建议</button></div>
+              <div class="guide-actions"><button class="guide-action" data-action="structure" type="button">页面结构</button><button class="guide-action" data-action="selection" type="button">选中文本</button><button class="guide-action" data-action="site" type="button">网站详情</button><button class="guide-action" data-action="advice" type="button">下一步建议</button></div>
               <div class="guide-messages" role="log" aria-live="polite"></div>
             </div>
             <form class="guide-settings" hidden>
               <h2>接口设置</h2>
-              <p>支持 OpenAI Responses API，也支持 OpenAI 兼容的 Chat Completions 地址。</p>
+              <p>OpenAI Responses 或兼容接口。</p>
               <div class="guide-field"><label for="guide-endpoint">接口地址</label><input id="guide-endpoint" autocomplete="url" spellcheck="false"></div>
               <div class="guide-field"><label for="guide-model">模型名称</label><input id="guide-model" autocomplete="off" spellcheck="false"></div>
               <div class="guide-field"><label for="guide-api-key">API key</label><input id="guide-api-key" type="password" autocomplete="off" spellcheck="false"></div>
               <div class="guide-settings-actions"><button class="guide-save" type="submit">保存并返回</button><button class="guide-cancel" data-action="cancel-settings" type="button">取消</button></div>
-              <p>接口地址、模型和 API key 会保存在用户脚本管理器的本地存储中，脚本更新和切换网站后会继续使用。</p>
+              <p>设置会自动保存，跨网站可用。</p>
             </form>
           </div>
-          <footer class="guide-footer"><form class="guide-form"><textarea class="guide-input" rows="2" placeholder="例如：这个页面适合做什么？我下一步该怎么做？"></textarea><button class="guide-send" type="submit">发送</button></form><p class="guide-footer-note">Enter 发送，Shift + Enter 换行。Ctrl + Alt + A 缩放。拖动标题栏移动窗口，拖动右下角调整大小。</p></footer>
+          <footer class="guide-footer"><form class="guide-form"><textarea class="guide-input" rows="2" placeholder="输入问题…"></textarea><button class="guide-send" type="submit">发送</button></form><p class="guide-footer-note">Enter 发送 · Shift + Enter 换行 · Ctrl + Alt + A 展开/关闭</p></footer>
           <div class="guide-resize-handle" role="separator" aria-label="拖动调整窗口大小"></div>
         </div>
       </aside>`;
@@ -968,11 +968,11 @@
       const action = button.dataset.action;
       if (action === 'structure') runAction('structure');
       if (action === 'selection') {
-        if (!getSelectionText()) { appendMessage('assistant', '请先在网页中选择一段文字，再点击“解释选中文本”。'); return; }
+        if (!getSelectionText()) { appendMessage('assistant', '先选择文字。'); return; }
         runAction('selection');
       }
       if (action === 'element') {
-        if (!lastClicked) { appendMessage('assistant', '还没有记录到按钮或链接。先点击网页中的控件，再点“说明它的作用”。'); return; }
+        if (!lastClicked) { appendMessage('assistant', '先点击按钮或链接。'); return; }
         runAction('element');
       }
       if (action === 'settings') showSettings();
@@ -995,7 +995,7 @@
       saveConfig({ endpoint: ui.endpoint.value, model: ui.model.value, apiKey: ui.apiKey.value });
       sessionApiKey = config.apiKey;
       showMainView();
-      appendMessage('assistant', '设置已保存。之后打开其他网站会继续使用这组接口配置。');
+      appendMessage('assistant', '设置已保存。');
     });
     if (typeof GM_registerMenuCommand === 'function') GM_registerMenuCommand('网页助手：打开接口设置', showSettings);
     document.addEventListener('keydown', handleShortcut, true);
