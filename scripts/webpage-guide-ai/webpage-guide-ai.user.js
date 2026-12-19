@@ -3,7 +3,7 @@
 // @name:en      Webpage Guide AI
 // @namespace    https://scripts.fulafu.com/
 // @version      1.25.0
-// @lastUpdated  2026-12-19 19:15
+// @lastUpdated  2026-12-19 19:40
 // @description  看懂网页结构、网站内容、选中文本和控件作用，并获得下一步建议；支持回答缓存和持久化接口设置。
 // @description:en Map webpage structure, explain site content, selected text, and controls, then suggest practical next steps with answer caching and persistent AI settings.
 // @author       ZhangNingYA
