@@ -2,8 +2,8 @@
 // @name         网页助手 AI
 // @name:en      Webpage Guide AI
 // @namespace    https://scripts.fulafu.com/
-// @version      1.15.0
-// @lastUpdated  2026-12-19 15:24
+// @version      1.16.0
+// @lastUpdated  2026-12-19 15:32
 // @description  看懂网页结构、网站内容、选中文本和控件作用，并获得下一步建议；支持回答缓存和持久化接口设置。
 // @description:en Map webpage structure, explain site content, selected text, and controls, then suggest practical next steps with answer caching and persistent AI settings.
 // @author       ZhangNingYA
@@ -25,8 +25,8 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '1.15.0';
-  const SCRIPT_RELEASED_AT = '2026-12-19 15:24:00 UTC+8';
+  const SCRIPT_VERSION = '1.16.0';
+  const SCRIPT_RELEASED_AT = '2026-12-19 15:32:00 UTC+8';
   const ROOT_ID = 'webpage-guide-ai-root';
   const STORAGE_KEY = 'webpage-guide-ai-config-v1';
   const MAX_PAGE_TEXT = 10000;
@@ -945,22 +945,21 @@
   async function runAction(mode, question = '', providedImages = null) {
     openPanel();
     ui.send.disabled = true;
-    if (!['selection', 'element', 'screenshot'].includes(mode)) await loadMorePage({ announce: false });
-    const sourceImages = providedImages || (['selection', 'element'].includes(mode) ? [] : getPageImages());
-    const images = await prepareImageInputs(sourceImages);
-    const prompt = createPrompt(mode, question);
     const labels = { structure: '页面结构', selection: '选中文本', site: '网站详情', advice: '下一步建议', element: '最近点击', screenshot: '截图分析' };
     const label = labels[mode] || question;
     appendMessage('user', label);
     const pending = appendMessage('assistant', '', true);
     const serial = ++requestSerial;
-    const cachedAnswer = readAnswerCache(prompt, images);
-    if (cachedAnswer) {
-      setPending(pending, cachedAnswer, true);
-      ui.send.disabled = false;
-      return;
-    }
     try {
+      if (!['selection', 'element', 'screenshot'].includes(mode)) await loadMorePage({ announce: false });
+      const sourceImages = providedImages || (['selection', 'element'].includes(mode) ? [] : getPageImages());
+      const images = await prepareImageInputs(sourceImages);
+      const prompt = createPrompt(mode, question);
+      const cachedAnswer = readAnswerCache(prompt, images);
+      if (cachedAnswer) {
+        setPending(pending, cachedAnswer, true);
+        return;
+      }
       const answer = await requestAI(prompt, images);
       if (serial !== requestSerial) return;
       writeAnswerCache(prompt, answer, images);
