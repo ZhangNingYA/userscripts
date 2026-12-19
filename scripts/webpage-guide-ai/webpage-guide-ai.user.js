@@ -2,7 +2,7 @@
 // @name         网页助手 AI
 // @name:en      Webpage Guide AI
 // @namespace    https://scripts.fulafu.com/
-// @version      1.33.0
+// @version      1.34.0
 // @lastUpdated  2026-12-19 19:53
 // @description  看懂网页结构、网站内容、选中文本和控件作用，并获得下一步建议；支持回答缓存和持久化接口设置。
 // @description:en Map webpage structure, explain site content, selected text, and controls, then suggest practical next steps with answer caching and persistent AI settings.
@@ -25,8 +25,8 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '1.33.0';
-  const SCRIPT_RELEASED_AT = '2026-12-19 20:04:00 UTC+8';
+  const SCRIPT_VERSION = '1.34.0';
+  const SCRIPT_RELEASED_AT = '2026-12-19 20:15:00 UTC+8';
   const ROOT_ID = 'webpage-guide-ai-root';
   const STORAGE_KEY = 'webpage-guide-ai-config-v1';
   const MAX_PAGE_TEXT = 10000;
@@ -975,7 +975,9 @@
       showAgentProgress(`第 ${step + 1} 步 · 等待模型决定下一步`);
       input = boundAgentInput(input);
       const response = await requestAgentPayload(endpoint, headers, { ...body, input, tools: AGENT_TOOLS });
-      const data = JSON.parse(response.text || '{}');
+      const rawResponse = String(response.text || '').trim();
+      if (/^<!doctype html|^<html[\s>]/i.test(rawResponse)) { const preview = rawResponse.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 180); throw new Error(`AI 接口返回了 HTML 页面，不是 JSON（HTTP ${response.status}）。请检查接口地址、API 路径或代理设置。返回内容：${preview}`); }
+      let data; try { data = JSON.parse(rawResponse || '{}'); } catch (_) { throw new Error(`AI 接口返回的内容不是有效 JSON（HTTP ${response.status}）。请检查接口是否支持 Responses API。`); }
       if (response.status < 200 || response.status >= 300) throw new Error(data?.error?.message || `接口请求失败（HTTP ${response.status}）`);
       const calls = (data.output || []).filter((item) => item?.type === 'function_call' && item.call_id);
       if (!calls.length) { showAgentProgress(step === 0 ? '模型未调用工具 · 直接生成回答' : '工具调用完成 · 正在流式生成答案…'); try { return await requestResponsesStream(endpoint, headers, { ...body, input }); } catch (error) { return extractResponseText(data) || `流式输出失败：${error.message}`; } }
@@ -1153,7 +1155,7 @@
       <aside class="guide-panel" hidden aria-label="页面导览" role="dialog" aria-modal="true">
         <div class="guide-window">
           <header class="guide-header">
-            <div class="guide-header-copy"><h1>页面导览 <span class="guide-version">v1.33.0 · 2026-12-19 20:04</span></h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
+            <div class="guide-header-copy"><h1>页面导览 <span class="guide-version">v1.34.0 · 2026-12-19 20:15</span></h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
             <button class="guide-close" type="button" aria-label="关闭">×</button>
           </header>
           <div class="guide-body">
