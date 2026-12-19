@@ -2,7 +2,7 @@
 // @name         网页助手 AI
 // @name:en      Webpage Guide AI
 // @namespace    https://scripts.fulafu.com/
-// @version      1.31.0
+// @version      1.32.0
 // @lastUpdated  2026-12-19 19:52
 // @description  看懂网页结构、网站内容、选中文本和控件作用，并获得下一步建议；支持回答缓存和持久化接口设置。
 // @description:en Map webpage structure, explain site content, selected text, and controls, then suggest practical next steps with answer caching and persistent AI settings.
@@ -25,8 +25,8 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '1.31.0';
-  const SCRIPT_RELEASED_AT = '2026-12-19 19:52:00 UTC+8';
+  const SCRIPT_VERSION = '1.32.0';
+  const SCRIPT_RELEASED_AT = '2026-12-19 20:05:00 UTC+8';
   const ROOT_ID = 'webpage-guide-ai-root';
   const STORAGE_KEY = 'webpage-guide-ai-config-v1';
   const MAX_PAGE_TEXT = 10000;
@@ -934,9 +934,11 @@
     if (name === 'fill_form_field') { const element = document.querySelector(String(args.selector || '')); if (!element || !element.getClientRects().length) throw new Error('找不到可见的表单字段。'); if (!['INPUT', 'TEXTAREA'].includes(element.tagName)) throw new Error('只允许填写文本输入框。'); const type = String(element.type || '').toLowerCase(); if (/password|file|hidden/.test(type)) throw new Error('不允许填写密码、文件或隐藏字段。'); element.focus(); element.value = String(args.value || '').slice(0, 2000); element.dispatchEvent(new Event('input', { bubbles: true })); element.dispatchEvent(new Event('change', { bubbles: true })); return `已填写字段：${element.name || element.id || element.tagName}`; }
     throw new Error(`未知工具：${name}`);
   }
+  function boundRequestBody(body) { let next = { ...body, input: boundAgentInput(body.input || []) }; const trimInput = () => { next.input = next.input.map((item) => { const copy = { ...item }; if (Array.isArray(copy.content)) copy.content = copy.content.filter((part) => part.type !== 'input_image').map((part) => part.text ? { ...part, text: part.text.slice(-6000) } : part); else if (typeof copy.content === 'string') copy.content = copy.content.slice(-6000); if (typeof copy.output === 'string') copy.output = copy.output.slice(-6000); return copy; }); }; trimInput(); while (JSON.stringify(next).length > 50000 && next.input.length > 2) { next.input.splice(2, 1); trimInput(); } return next; }
+
   function requestAgentPayload(endpoint, headers, body) {
-    if (typeof GM_xmlhttpRequest !== 'function') return fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(body) }).then(async (response) => ({ status: response.status, text: await response.text() }));
-    return new Promise((resolve, reject) => GM_xmlhttpRequest({ method: 'POST', url: endpoint, headers, data: JSON.stringify(body), timeout: REQUEST_TIMEOUT_MS, onload: (response) => resolve({ status: response.status, text: response.responseText }), onerror: () => reject(new Error('无法连接到 AI 接口。')), ontimeout: () => reject(new Error('AI 接口响应超时。')) }));
+    if (typeof GM_xmlhttpRequest !== 'function') return fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(boundRequestBody(body)) }).then(async (response) => ({ status: response.status, text: await response.text() }));
+    return new Promise((resolve, reject) => GM_xmlhttpRequest({ method: 'POST', url: endpoint, headers, data: JSON.stringify(boundRequestBody(body)), timeout: REQUEST_TIMEOUT_MS, onload: (response) => resolve({ status: response.status, text: response.responseText }), onerror: () => reject(new Error('无法连接到 AI 接口。')), ontimeout: () => reject(new Error('AI 接口响应超时。')) }));
   }
   async function requestResponsesStream(endpoint, headers, body) {
     const response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify({ ...body, stream: true }) });
@@ -1147,7 +1149,7 @@
       <aside class="guide-panel" hidden aria-label="页面导览" role="dialog" aria-modal="true">
         <div class="guide-window">
           <header class="guide-header">
-            <div class="guide-header-copy"><h1>页面导览 <span class="guide-version">v1.31.0 · 2026-12-19 19:52</span></h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
+            <div class="guide-header-copy"><h1>页面导览 <span class="guide-version">v1.32.0 · 2026-12-19 20:05</span></h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
             <button class="guide-close" type="button" aria-label="关闭">×</button>
           </header>
           <div class="guide-body">
