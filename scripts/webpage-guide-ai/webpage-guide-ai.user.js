@@ -26,7 +26,7 @@
   'use strict';
 
   const SCRIPT_VERSION = '1.28.0';
-  const SCRIPT_RELEASED_AT = '2026-12-19 19:45:00 UTC+8';
+  const SCRIPT_RELEASED_AT = '2026-12-19 19:40:00 UTC+8';
   const ROOT_ID = 'webpage-guide-ai-root';
   const STORAGE_KEY = 'webpage-guide-ai-config-v1';
   const MAX_PAGE_TEXT = 10000;
@@ -1136,7 +1136,7 @@
       <aside class="guide-panel" hidden aria-label="页面导览" role="dialog" aria-modal="true">
         <div class="guide-window">
           <header class="guide-header">
-            <div class="guide-header-copy"><h1>页面导览 <span class="guide-version">v1.28.0 · 2026-12-19 19:45</span></h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
+            <div class="guide-header-copy"><h1>页面导览 <span class="guide-version">v1.28.0 · 2026-12-19 19:40</span></h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
             <button class="guide-close" type="button" aria-label="关闭">×</button>
           </header>
           <div class="guide-body">
