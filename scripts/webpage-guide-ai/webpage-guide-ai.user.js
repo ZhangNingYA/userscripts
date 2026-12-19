@@ -2,7 +2,7 @@
 // @name         网页助手 AI
 // @name:en      Webpage Guide AI
 // @namespace    https://scripts.fulafu.com/
-// @version      1.32.0
+// @version      1.33.0
 // @lastUpdated  2026-12-19 19:53
 // @description  看懂网页结构、网站内容、选中文本和控件作用，并获得下一步建议；支持回答缓存和持久化接口设置。
 // @description:en Map webpage structure, explain site content, selected text, and controls, then suggest practical next steps with answer caching and persistent AI settings.
@@ -25,8 +25,8 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '1.32.0';
-  const SCRIPT_RELEASED_AT = '2026-12-19 19:53:00 UTC+8';
+  const SCRIPT_VERSION = '1.33.0';
+  const SCRIPT_RELEASED_AT = '2026-12-19 20:04:00 UTC+8';
   const ROOT_ID = 'webpage-guide-ai-root';
   const STORAGE_KEY = 'webpage-guide-ai-config-v1';
   const MAX_PAGE_TEXT = 10000;
@@ -214,6 +214,7 @@
   let activeAgentSteps = [];
   let activeAgentTrace = null;
   let actionCancelRequested = false;
+  let activeStreamController = null;
   let pageLoadActive = false;
 
   function safeRead(key, fallback) {
@@ -941,7 +942,10 @@
     return new Promise((resolve, reject) => GM_xmlhttpRequest({ method: 'POST', url: endpoint, headers, data: JSON.stringify(boundRequestBody(body)), timeout: REQUEST_TIMEOUT_MS, onload: (response) => resolve({ status: response.status, text: response.responseText }), onerror: () => reject(new Error('无法连接到 AI 接口。')), ontimeout: () => reject(new Error('AI 接口响应超时。')) }));
   }
   async function requestResponsesStream(endpoint, headers, body) {
-    const response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify({ ...body, stream: true }) });
+    activeStreamController = new AbortController();
+    const streamTimer = setTimeout(() => activeStreamController.abort(), 30000);
+    let response;
+    try { response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify({ ...body, stream: true }), signal: activeStreamController.signal }); } finally { clearTimeout(streamTimer); activeStreamController = null; }
     if (!response.ok || !response.body) throw new Error(`流式接口请求失败（HTTP ${response.status}）`);
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
@@ -1149,7 +1153,7 @@
       <aside class="guide-panel" hidden aria-label="页面导览" role="dialog" aria-modal="true">
         <div class="guide-window">
           <header class="guide-header">
-            <div class="guide-header-copy"><h1>页面导览 <span class="guide-version">v1.32.0 · 2026-12-19 19:53</span></h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
+            <div class="guide-header-copy"><h1>页面导览 <span class="guide-version">v1.33.0 · 2026-12-19 20:04</span></h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
             <button class="guide-close" type="button" aria-label="关闭">×</button>
           </header>
           <div class="guide-body">
@@ -1228,7 +1232,7 @@
     }));
     ui.form.addEventListener('submit', (event) => {
       event.preventDefault();
-      if (ui.send.textContent === '取消') { actionCancelRequested = true; ui.send.disabled = true; ui.send.textContent = '取消中…'; return; }
+      if (ui.send.textContent === '取消') { actionCancelRequested = true; activeStreamController?.abort(); ui.send.disabled = true; ui.send.textContent = '取消中…'; return; }
       const question = cleanText(ui.input.value, 3000);
       if (!question) return;
       ui.input.value = '';
