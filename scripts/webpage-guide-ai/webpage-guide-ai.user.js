@@ -2,8 +2,8 @@
 // @name         网页助手 AI
 // @name:en      Webpage Guide AI
 // @namespace    https://scripts.fulafu.com/
-// @version      1.14.0
-// @lastUpdated  2026-12-19 15:16
+// @version      1.15.0
+// @lastUpdated  2026-12-19 15:24
 // @description  看懂网页结构、网站内容、选中文本和控件作用，并获得下一步建议；支持回答缓存和持久化接口设置。
 // @description:en Map webpage structure, explain site content, selected text, and controls, then suggest practical next steps with answer caching and persistent AI settings.
 // @author       ZhangNingYA
@@ -25,8 +25,8 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '1.14.0';
-  const SCRIPT_RELEASED_AT = '2026-12-19 15:16:00 UTC+8';
+  const SCRIPT_VERSION = '1.15.0';
+  const SCRIPT_RELEASED_AT = '2026-12-19 15:24:00 UTC+8';
   const ROOT_ID = 'webpage-guide-ai-root';
   const STORAGE_KEY = 'webpage-guide-ai-config-v1';
   const MAX_PAGE_TEXT = 10000;
@@ -42,6 +42,7 @@
   const LAYOUT_KEY = 'webpage-guide-ai-layout-v1';
   const PAGE_LOAD_MAX_STEPS = 5;
   const PAGE_LOAD_WAIT_MS = 650;
+  const MAX_IMAGE_BYTES = 6 * 1024 * 1024;
   const DEFAULT_CONFIG = {
     endpoint: 'https://api.openai.com/v1/responses',
     model: 'gpt-5.6'
@@ -127,6 +128,8 @@
     .guide-load-more { min-height: 36px; margin: -8px 0 18px; padding: 0 11px; color: #2563eb; background: transparent; border: 1px dashed #93c5fd; border-radius: 8px; cursor: pointer; font-size: 11px; font-weight: 800; }
     .guide-load-more:hover { background: #eff6ff; }
     .guide-load-more:disabled { opacity: .55; cursor: wait; }
+    .guide-secondary-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: -8px 0 18px; }
+    .guide-secondary-actions .guide-load-more { margin: 0; }
     .guide-messages { display: grid; gap: 12px; }
     .guide-message { padding: 13px 15px; border-radius: 13px; overflow-wrap: anywhere; }
     .guide-message.user { color: #1e40af; background: #eff6ff; }
@@ -295,7 +298,7 @@
   }
 
   function getAnswerCacheKey(prompt, images = []) {
-    return hashText(`${config.endpoint}\n${config.model}\n${prompt}\n${images.map((image) => image.url).join('\n')}`);
+    return hashText(`${config.endpoint}\n${config.model}\n${prompt}\n${images.map((image) => image.cacheKey || image.url).join('\n')}`);
   }
 
   function readAnswerCache(prompt, images = []) {
@@ -502,6 +505,51 @@
       }))
       .filter((image) => /^https?:\/\//i.test(image.url) && (image.width >= 80 || image.height >= 80))
       .slice(0, 6);
+  }
+
+  function blobToDataUrl(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+      reader.onerror = () => reject(new Error('图片读取失败'));
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  function fetchImageAsDataUrl(url) {
+    if (typeof GM_xmlhttpRequest !== 'function') return Promise.resolve(url);
+    return new Promise((resolve) => {
+      try {
+        GM_xmlhttpRequest({
+          method: 'GET',
+          url,
+          responseType: 'blob',
+          timeout: 20000,
+          onload: async (response) => {
+            try {
+              const blob = response.response;
+              if (!blob || typeof blob.size !== 'number' || blob.size > MAX_IMAGE_BYTES) return resolve(url);
+              resolve(await blobToDataUrl(blob));
+            } catch (_) {
+              resolve(url);
+            }
+          },
+          onerror: () => resolve(url),
+          ontimeout: () => resolve(url)
+        });
+      } catch (_) {
+        resolve(url);
+      }
+    });
+  }
+
+  async function prepareImageInputs(images) {
+    const prepared = await Promise.all(images.slice(0, 6).map(async (image) => ({
+      ...image,
+      cacheKey: image.cacheKey || image.url,
+      url: /^data:/i.test(image.url) ? image.url : await fetchImageAsDataUrl(image.url)
+    })));
+    return prepared.filter((image) => image.url);
   }
 
   function getStructuralContext() {
@@ -783,6 +831,9 @@
     if (mode === 'element') {
       return `请解释用户最近点击的网页控件可能有什么作用。说明它会做什么、需要什么前置条件、可能带来的影响，以及建议的操作步骤。如果无法从上下文确认，请列出最可能的两种解释和核实方法。\n\n控件信息：\n${lastClicked?.detail || '无'}\n点击所在页面：${lastClicked?.pageUrl || location.href}\n\n网页背景：\n${pageContext}`;
     }
+    if (mode === 'screenshot') {
+      return `请分析这张网页截图。说明页面布局、主要内容、重要按钮和用户下一步可能要做什么。看不清或无法确认的部分请明确说明。\n\n网页背景：\n${pageContext}`;
+    }
     if (mode === 'question') {
       return `用户针对当前网页提出了这个问题：\n${question}\n\n请结合网页信息回答，并在最后给出可执行的建议或方案。\n\n网页背景：\n${pageContext}\n\n当前选中文本：\n${getSelectionText() || '无'}\n\n最近点击的控件：\n${lastClicked?.detail || '无'}`;
     }
@@ -869,13 +920,36 @@
     return requestWithFetch(endpoint, headers, body);
   }
 
-  async function runAction(mode, question = '') {
+  async function captureScreenshot() {
+    if (!navigator.mediaDevices?.getDisplayMedia) throw new Error('当前浏览器不支持截图采集。');
+    host.style.visibility = 'hidden';
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getDisplayMedia({ video: { displaySurface: 'browser' }, audio: false });
+      const video = document.createElement('video');
+      video.srcObject = stream;
+      video.muted = true;
+      await video.play();
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      const canvas = document.createElement('canvas');
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL('image/jpeg', .82);
+    } finally {
+      stream?.getTracks().forEach((track) => track.stop());
+      host.style.visibility = '';
+    }
+  }
+
+  async function runAction(mode, question = '', providedImages = null) {
     openPanel();
     ui.send.disabled = true;
-    if (!['selection', 'element'].includes(mode)) await loadMorePage({ announce: false });
-    const images = getPageImages();
+    if (!['selection', 'element', 'screenshot'].includes(mode)) await loadMorePage({ announce: false });
+    const sourceImages = providedImages || (['selection', 'element'].includes(mode) ? [] : getPageImages());
+    const images = await prepareImageInputs(sourceImages);
     const prompt = createPrompt(mode, question);
-    const labels = { structure: '页面结构', selection: '选中文本', site: '网站详情', advice: '下一步建议', element: '最近点击' };
+    const labels = { structure: '页面结构', selection: '选中文本', site: '网站详情', advice: '下一步建议', element: '最近点击', screenshot: '截图分析' };
     const label = labels[mode] || question;
     appendMessage('user', label);
     const pending = appendMessage('assistant', '', true);
@@ -896,6 +970,16 @@
       setPending(pending, `${error.message}\n\n请检查设置后重试。`);
     } finally {
       if (serial === requestSerial) ui.send.disabled = false;
+    }
+  }
+
+  async function captureAndAnalyzeScreenshot() {
+    try {
+      const screenshot = await captureScreenshot();
+      await runAction('screenshot', '', [{ url: screenshot, label: '当前截图', cacheKey: `screenshot-${Date.now()}` }]);
+    } catch (error) {
+      openPanel();
+      appendMessage('assistant', error.message || '截图失败。');
     }
   }
 
@@ -988,7 +1072,7 @@
                 <div class="guide-context-card"><p class="guide-context-title">最近点击</p><div class="guide-context-row"><span class="guide-clicked"></span></div><button class="guide-context-action" data-action="element" type="button">看作用</button></div>
               </div>
               <div class="guide-actions"><button class="guide-action" data-action="structure" type="button">页面结构</button><button class="guide-action" data-action="selection" type="button">选中文本</button><button class="guide-action" data-action="site" type="button">网站详情</button><button class="guide-action" data-action="advice" type="button">下一步建议</button></div>
-              <button class="guide-load-more" data-action="load-more" type="button">读取更多内容</button>
+              <div class="guide-secondary-actions"><button class="guide-load-more" data-action="load-more" type="button">读取更多内容</button><button class="guide-load-more" data-action="screenshot" type="button">截图分析</button></div>
               <div class="guide-messages" role="log" aria-live="polite"></div>
             </div>
             <form class="guide-settings" hidden>
@@ -1050,6 +1134,7 @@
         runAction('element');
       }
       if (action === 'load-more') loadMorePage();
+      if (action === 'screenshot') captureAndAnalyzeScreenshot();
       if (action === 'settings') showSettings();
       if (action === 'cancel-settings') showMainView();
     }));
