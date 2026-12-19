@@ -959,7 +959,7 @@
       const delta = event.delta || event.output_text?.delta || (event.type === 'response.output_text.delta' ? event.delta : '');
       if (typeof delta === 'string' && delta) { answer += delta; if (activeAgentMessage) { const bodyNode = activeAgentMessage.querySelector('.guide-message-body'); if (bodyNode) bodyNode.innerHTML = formatAnswer(answer); } }
     };
-    while (true) { const chunk = await reader.read(); if (chunk.done) break; buffer += decoder.decode(chunk.value, { stream: true }); const lines = buffer.split(/\r?\n/); buffer = lines.pop() || ''; lines.forEach(consume); }
+    while (true) { const chunk = await Promise.race([reader.read(), new Promise((_, reject) => setTimeout(() => reject(new Error('流式响应超时。')), 30000))]); if (chunk.done) break; buffer += decoder.decode(chunk.value, { stream: true }); const lines = buffer.split(/\r?\n/); buffer = lines.pop() || ''; lines.forEach(consume); }
     if (buffer) consume(buffer);
     return answer.trim() || '流式接口没有返回可显示的文字。';
   }
