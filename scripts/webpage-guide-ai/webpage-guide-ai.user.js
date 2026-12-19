@@ -2,8 +2,8 @@
 // @name         网页助手 AI
 // @name:en      Webpage Guide AI
 // @namespace    https://scripts.fulafu.com/
-// @version      1.4.0
-// @lastUpdated  2026-12-19 14:02
+// @version      1.5.0
+// @lastUpdated  2026-12-19 14:10
 // @description  看懂网页结构、网站内容、选中文本和控件作用，并获得下一步建议；支持回答缓存和持久化接口设置。
 // @description:en Map webpage structure, explain site content, selected text, and controls, then suggest practical next steps with answer caching and persistent AI settings.
 // @author       ZhangNingYA
@@ -25,8 +25,8 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '1.4.0';
-  const SCRIPT_RELEASED_AT = '2026-12-19 14:02:20 UTC+8';
+  const SCRIPT_VERSION = '1.5.0';
+  const SCRIPT_RELEASED_AT = '2026-12-19 14:10:00 UTC+8';
   const ROOT_ID = 'webpage-guide-ai-root';
   const STORAGE_KEY = 'webpage-guide-ai-config-v1';
   const MAX_PAGE_TEXT = 10000;
@@ -39,6 +39,7 @@
   const ANSWER_CACHE_KEY = 'webpage-guide-ai-answer-cache-v1';
   const ANSWER_CACHE_TTL_MS = 30 * 60 * 1000;
   const ANSWER_CACHE_LIMIT = 12;
+  const LAYOUT_KEY = 'webpage-guide-ai-layout-v1';
   const DEFAULT_CONFIG = {
     endpoint: 'https://api.openai.com/v1/responses',
     model: 'gpt-5.6'
@@ -74,10 +75,12 @@
       position: fixed; inset: 0; z-index: 2;
       display: grid; place-items: center;
       padding: 28px;
-      background: rgba(15, 23, 42, .42);
-      backdrop-filter: blur(7px);
+      background: transparent;
+      pointer-events: none;
       font: 14px/1.55 ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK SC", sans-serif;
     }
+    .guide-panel.position-left { justify-items: start; }
+    .guide-panel.position-right { justify-items: end; }
     .guide-panel[hidden], .guide-panel [hidden] { display: none !important; }
     .guide-window {
       width: min(860px, 100%); height: min(780px, calc(100vh - 56px));
@@ -85,7 +88,9 @@
       color: #172b4d; background: #ffffff;
       border: 1px solid #d7e0ea; border-radius: 24px;
       box-shadow: 0 28px 80px rgba(15, 23, 42, .27);
+      pointer-events: auto;
     }
+    .guide-window.expanded { width: min(1120px, 100%); height: min(900px, calc(100vh - 32px)); }
     .guide-header {
       display: flex; align-items: center; justify-content: space-between; gap: 22px;
       padding: 22px 26px 20px; background: #f8fafc; border-bottom: 1px solid #d9e2ec;
@@ -95,6 +100,8 @@
     .guide-location { margin: 7px 0 0; color: #627d98; font-size: 12px; }
     .guide-host { max-width: 360px; color: #1e40af; font-weight: 750; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; white-space: nowrap; }
     .guide-header-tools { display: flex; align-items: center; gap: 8px; }
+    .guide-window-tool { width: 36px; height: 36px; padding: 0; color: #486581; background: #f1f5f9; border: 1px solid #d9e2ec; border-radius: 9px; cursor: pointer; font-size: 16px; line-height: 1; }
+    .guide-window-tool:hover { color: #102a43; background: #e0ecff; }
     .guide-settings-open { min-height: 36px; padding: 0 11px; color: #486581; background: #f1f5f9; border: 1px solid #d9e2ec; border-radius: 9px; cursor: pointer; font-size: 11px; font-weight: 800; }
     .guide-settings-open:hover { color: #102a43; background: #e0ecff; }
     .guide-close { width: 38px; height: 38px; flex: 0 0 38px; color: #486581; background: #f1f5f9; border: 1px solid #d9e2ec; border-radius: 10px; cursor: pointer; font-size: 23px; line-height: 1; }
@@ -164,6 +171,7 @@
     @media (max-width: 680px) {
       .guide-panel { padding: 10px; }
       .guide-window { height: calc(100vh - 20px); border-radius: 18px; }
+      .guide-window.expanded { width: 100%; height: calc(100vh - 20px); }
       .guide-header { padding: 18px; }
       .guide-body { padding: 18px; }
       .guide-footer { padding: 14px 18px 16px; }
@@ -176,6 +184,7 @@
 
   let config = loadConfig();
   let sessionApiKey = config.apiKey;
+  let layout = loadLayout();
   let host = null;
   let shadow = null;
   let ui = null;
@@ -223,6 +232,23 @@
       apiKey: String(nextConfig.apiKey || '').trim()
     };
     safeWrite(STORAGE_KEY, JSON.stringify(config));
+  }
+
+  function loadLayout() {
+    const stored = safeRead(LAYOUT_KEY, '');
+    try {
+      const parsed = typeof stored === 'string' ? JSON.parse(stored) : stored;
+      return {
+        position: ['center', 'left', 'right'].includes(parsed?.position) ? parsed.position : 'center',
+        expanded: Boolean(parsed?.expanded)
+      };
+    } catch (_) {
+      return { position: 'center', expanded: false };
+    }
+  }
+
+  function saveLayout() {
+    safeWrite(LAYOUT_KEY, JSON.stringify(layout));
   }
 
   function loadLastClicked() {
@@ -555,6 +581,29 @@
     ui.trigger.setAttribute('aria-expanded', 'false');
   }
 
+  function applyLayout() {
+    if (!ui) return;
+    ui.panel.classList.toggle('position-left', layout.position === 'left');
+    ui.panel.classList.toggle('position-right', layout.position === 'right');
+    ui.window.classList.toggle('expanded', layout.expanded);
+    ui.expand.textContent = layout.expanded ? '↙' : '↗';
+    ui.expand.title = layout.expanded ? '恢复窗口大小' : '展开窗口';
+    ui.expand.setAttribute('aria-label', ui.expand.title);
+  }
+
+  function setPanelPosition(position) {
+    layout.position = ['center', 'left', 'right'].includes(position) ? position : 'center';
+    saveLayout();
+    applyLayout();
+  }
+
+  function toggleExpanded() {
+    layout.expanded = !layout.expanded;
+    saveLayout();
+    applyLayout();
+    openPanel();
+  }
+
   function showMainView() {
     ui.main.hidden = false;
     ui.settings.hidden = true;
@@ -723,6 +772,32 @@
     }
   }
 
+  function isEditableTarget(target) {
+    const element = target instanceof Element ? target : target?.parentElement;
+    return Boolean(element?.matches('input, textarea, select, [contenteditable="true"]'));
+  }
+
+  function handleShortcut(event) {
+    if (!event.altKey || !event.shiftKey || event.ctrlKey || event.metaKey || event.isComposing || isEditableTarget(event.target)) return;
+    const key = event.key.toLowerCase();
+    const shortcuts = {
+      g: () => (ui.panel.hidden ? openPanel() : closePanel()),
+      m: () => closePanel(),
+      e: () => toggleExpanded(),
+      arrowleft: () => setPanelPosition('left'),
+      arrowright: () => setPanelPosition('right'),
+      c: () => setPanelPosition('center'),
+      '1': () => runAction('structure'),
+      '2': () => runAction('selection'),
+      '3': () => runAction('site'),
+      '4': () => runAction('advice')
+    };
+    const action = shortcuts[key];
+    if (!action) return;
+    event.preventDefault();
+    action();
+  }
+
   function installUi() {
     if (document.getElementById(ROOT_ID)) return;
     host = document.createElement('div');
@@ -734,7 +809,7 @@
         <div class="guide-window">
           <header class="guide-header">
             <div class="guide-header-copy"><h1>页面导览</h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
-            <div class="guide-header-tools"><button class="guide-settings-open" data-action="settings" type="button">设置</button><button class="guide-close" type="button" aria-label="关闭">×</button></div>
+            <div class="guide-header-tools"><button class="guide-settings-open" data-action="settings" type="button">设置</button><button class="guide-window-tool" data-window-action="minimize" type="button" title="缩小窗口" aria-label="缩小窗口">−</button><button class="guide-window-tool" data-window-action="expand" type="button" title="展开窗口" aria-label="展开窗口">↗</button><button class="guide-close" type="button" aria-label="关闭">×</button></div>
           </header>
           <div class="guide-body">
             <div class="guide-main">
@@ -756,14 +831,16 @@
               <p>接口地址、模型和 API key 会保存在用户脚本管理器的本地存储中，脚本更新和切换网站后会继续使用。</p>
             </form>
           </div>
-          <footer class="guide-footer"><form class="guide-form"><textarea class="guide-input" rows="2" placeholder="例如：这个页面适合做什么？我下一步该怎么做？"></textarea><button class="guide-send" type="submit">发送</button></form><p class="guide-footer-note">按 Enter 发送，Shift + Enter 换行。相同页面问题在当前标签页缓存 30 分钟。</p></footer>
+          <footer class="guide-footer"><form class="guide-form"><textarea class="guide-input" rows="2" placeholder="例如：这个页面适合做什么？我下一步该怎么做？"></textarea><button class="guide-send" type="submit">发送</button></form><p class="guide-footer-note">Enter 发送，Shift + Enter 换行。Alt + Shift + G 开关窗口，Alt + Shift + ← / → 调整位置。</p></footer>
         </div>
       </aside>`;
     document.documentElement.appendChild(host);
     ui = {
       trigger: shadow.querySelector('.guide-trigger'),
       panel: shadow.querySelector('.guide-panel'),
+      window: shadow.querySelector('.guide-window'),
       close: shadow.querySelector('.guide-close'),
+      expand: shadow.querySelector('[data-window-action="expand"]'),
       main: shadow.querySelector('.guide-main'),
       settings: shadow.querySelector('.guide-settings'),
       notice: shadow.querySelector('.guide-notice'),
@@ -779,10 +856,13 @@
       apiKey: shadow.querySelector('#guide-api-key')
     };
     ui.hostName.textContent = location.hostname || '当前网页';
+    applyLayout();
     addEmptyState();
     updateContext();
     ui.trigger.addEventListener('click', openPanel);
     ui.close.addEventListener('click', closePanel);
+    shadow.querySelector('[data-window-action="minimize"]').addEventListener('click', closePanel);
+    ui.expand.addEventListener('click', toggleExpanded);
     ui.panel.addEventListener('click', (event) => {
       if (event.target === ui.panel) closePanel();
     });
@@ -820,6 +900,7 @@
       appendMessage('assistant', '设置已保存。之后打开其他网站会继续使用这组接口配置。');
     });
     if (typeof GM_registerMenuCommand === 'function') GM_registerMenuCommand('网页助手：打开接口设置', showSettings);
+    document.addEventListener('keydown', handleShortcut, true);
     document.addEventListener('click', captureClick, true);
     document.addEventListener('selectionchange', updateContext);
   }
