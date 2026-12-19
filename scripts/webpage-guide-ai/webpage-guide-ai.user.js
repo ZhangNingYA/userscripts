@@ -2,7 +2,7 @@
 // @name         网页助手 AI
 // @name:en      Webpage Guide AI
 // @namespace    https://scripts.fulafu.com/
-// @version      1.28.0
+// @version      1.30.0
 // @lastUpdated  2026-12-19 19:40
 // @description  看懂网页结构、网站内容、选中文本和控件作用，并获得下一步建议；支持回答缓存和持久化接口设置。
 // @description:en Map webpage structure, explain site content, selected text, and controls, then suggest practical next steps with answer caching and persistent AI settings.
@@ -25,8 +25,8 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '1.28.0';
-  const SCRIPT_RELEASED_AT = '2026-12-19 19:40:00 UTC+8';
+  const SCRIPT_VERSION = '1.30.0';
+  const SCRIPT_RELEASED_AT = '2026-12-19 19:55:00 UTC+8';
   const ROOT_ID = 'webpage-guide-ai-root';
   const STORAGE_KEY = 'webpage-guide-ai-config-v1';
   const MAX_PAGE_TEXT = 10000;
@@ -213,6 +213,7 @@
   let activeAgentMessage = null;
   let activeAgentSteps = [];
   let activeAgentTrace = null;
+  let actionCancelRequested = false;
   let pageLoadActive = false;
 
   function safeRead(key, fallback) {
@@ -919,13 +920,15 @@
 
   const AGENT_MAX_STEPS = 8;
   const AGENT_TOOLS = [{ type: 'function', name: 'read_page', description: '读取当前网页结构、主要内容和可见链接', parameters: { type: 'object', properties: {} } }, { type: 'function', name: 'find_link', description: '按按钮或链接文字查找页面中的可访问链接', parameters: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } }, { type: 'function', name: 'read_selection', description: '读取当前选中的网页文字', parameters: { type: 'object', properties: {} } }, { type: 'function', name: 'inspect_element', description: '读取最近点击的网页控件信息', parameters: { type: 'object', properties: {} } }, { type: 'function', name: 'load_more_content', description: '向下滚动并加载更多内容', parameters: { type: 'object', properties: {} } }, { type: 'function', name: 'fetch_logged_in_link', description: '使用当前登录状态读取同源链接', parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] } }, { type: 'function', name: 'send_to_qq', description: '把简短内容发送到配置好的 QQ 通知接口', parameters: { type: 'object', properties: { title: { type: 'string' }, content: { type: 'string' } }, required: ['content'] } }, { type: 'function', name: 'click_element', description: '点击当前网页中安全的按钮或链接', parameters: { type: 'object', properties: { selector: { type: 'string' } }, required: ['selector'] } }, { type: 'function', name: 'fill_form_field', description: '填写当前网页中的普通文本字段', parameters: { type: 'object', properties: { selector: { type: 'string' }, value: { type: 'string' } }, required: ['selector', 'value'] } }];
+  function compactFetchedContent(text, contentType) { const source = String(text || ''); if (!/html/i.test(contentType || '') && !/<html|<!doctype/i.test(source.slice(0, 300))) return source.slice(0, 8000); const doc = new DOMParser().parseFromString(source, 'text/html'); doc.querySelectorAll('script,style,noscript,svg,iframe,nav,footer').forEach((node) => node.remove()); return cleanText(doc.body?.innerText || doc.body?.textContent || '', 8000); }
+
   async function executeAgentTool(name, args = {}) {
     if (name === 'read_page') return getPageContext();
     if (name === 'find_link') { const query = String(args.text || '').trim().toLowerCase(); const matches = [...document.querySelectorAll('a[href]')].filter((link) => link.getClientRects().length && `${link.innerText || ''} ${link.getAttribute('aria-label') || ''}`.toLowerCase().includes(query)).slice(0, 10); return matches.length ? matches.map((link) => `${cleanInline(link.innerText || link.getAttribute('aria-label') || '', 120)} -> ${link.href}`).join('\n') : '没有找到匹配的可见链接。'; }
     if (name === 'read_selection') return getSelectionText() || '当前没有选中文本。';
     if (name === 'inspect_element') return lastClicked?.detail || '没有最近点击记录。';
     if (name === 'load_more_content') { await loadMorePage({ announce: false }); return getPageContext(); }
-    if (name === 'fetch_logged_in_link') { const target = new URL(args.url, location.href); const read = () => new Promise((resolve, reject) => GM_xmlhttpRequest({ method: 'GET', url: target.href, withCredentials: true, timeout: REQUEST_TIMEOUT_MS, onload: (response) => resolve(`HTTP ${response.status}\nContent-Type: ${response.responseHeaders?.match(/content-type:\s*([^\r\n]+)/i)?.[1] || 'unknown'}\n${String(response.responseText || '').slice(0, MAX_CONTEXT)}`), onerror: () => reject(new Error('接口请求失败或被浏览器拦截。')), ontimeout: () => reject(new Error('接口请求超时。')) })); if (typeof GM_xmlhttpRequest === 'function') return read(); const response = await fetch(target.href, { credentials: 'include' }); return `HTTP ${response.status}\n${(await response.text()).slice(0, MAX_CONTEXT)}`; }
+    if (name === 'fetch_logged_in_link') { const target = new URL(args.url, location.href); const read = () => new Promise((resolve, reject) => GM_xmlhttpRequest({ method: 'GET', url: target.href, withCredentials: true, timeout: REQUEST_TIMEOUT_MS, onload: (response) => resolve(`HTTP ${response.status}\nContent-Type: ${response.responseHeaders?.match(/content-type:\s*([^\r\n]+)/i)?.[1] || 'unknown'}\n${compactFetchedContent(response.responseText, response.responseHeaders)}`), onerror: () => reject(new Error('接口请求失败或被浏览器拦截。')), ontimeout: () => reject(new Error('接口请求超时。')) })); if (typeof GM_xmlhttpRequest === 'function') return read(); const response = await fetch(target.href, { credentials: 'include' }); return `HTTP ${response.status}\n${(await response.text()).slice(0, MAX_CONTEXT)}`; }
     if (name === 'send_to_qq') { const content = String(args.content || '').trim().slice(0, 4000); if (!content) throw new Error('发送内容不能为空。'); const response = await fetch('https://tf.fulafu.com/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ format: 'text', title: String(args.title || '网页助手 AI').slice(0, 120), body: content }) }); const result = await response.text(); if (!response.ok) throw new Error(`QQ 接口返回 HTTP ${response.status}`); return `QQ 通知已发送：${result.slice(0, 500)}`; }
     if (name === 'click_element') { const element = document.querySelector(String(args.selector || '')); if (!element || !element.getClientRects().length) throw new Error('找不到可见的目标元素。'); const text = `${element.textContent || ''} ${element.getAttribute('aria-label') || ''}`.toLowerCase(); if (/提交|删除|付款|支付|购买|确认订单|submit|delete|pay|buy|password/.test(text)) throw new Error('该控件可能产生高风险操作，已拦截。'); element.click(); return `已点击：${(element.textContent || element.getAttribute('aria-label') || element.tagName).trim().slice(0, 120)}`; }
     if (name === 'fill_form_field') { const element = document.querySelector(String(args.selector || '')); if (!element || !element.getClientRects().length) throw new Error('找不到可见的表单字段。'); if (!['INPUT', 'TEXTAREA'].includes(element.tagName)) throw new Error('只允许填写文本输入框。'); const type = String(element.type || '').toLowerCase(); if (/password|file|hidden/.test(type)) throw new Error('不允许填写密码、文件或隐藏字段。'); element.focus(); element.value = String(args.value || '').slice(0, 2000); element.dispatchEvent(new Event('input', { bubbles: true })); element.dispatchEvent(new Event('change', { bubbles: true })); return `已填写字段：${element.name || element.id || element.tagName}`; }
@@ -959,6 +962,7 @@
     let input = body.input;
     const seenCalls = new Set();
     for (let step = 0; step < AGENT_MAX_STEPS; step += 1) {
+      if (actionCancelRequested) throw new Error('已取消本次任务。');
       showAgentProgress(`第 ${step + 1} 步 · 等待模型决定下一步`);
       const response = await requestAgentPayload(endpoint, headers, { ...body, input, tools: AGENT_TOOLS });
       const data = JSON.parse(response.text || '{}');
@@ -966,7 +970,7 @@
       const calls = (data.output || []).filter((item) => item?.type === 'function_call' && item.call_id);
       if (!calls.length) { showAgentProgress(step === 0 ? '模型未调用工具 · 直接生成回答' : '工具调用完成 · 正在流式生成答案…'); try { return await requestResponsesStream(endpoint, headers, { ...body, input }); } catch (error) { return extractResponseText(data) || `流式输出失败：${error.message}`; } }
       input = [...input, ...(data.output || [])];
-      for (const call of calls) { const signature = `${call.name}:${call.arguments || ''}`; if (seenCalls.has(signature)) { input.push({ type: 'function_call_output', call_id: call.call_id, output: '已检测到重复调用，请使用已有结果继续回答。' }); continue; } seenCalls.add(signature); showAgentProgress(`第 ${step + 1} 步 · 调用工具 ${call.name} · 参数已接收`, true); let result; try { result = await executeAgentTool(call.name, JSON.parse(call.arguments || '{}')); } catch (error) { result = `工具执行失败：${error.message}`; } const resultText = String(result).slice(0, MAX_CONTEXT); showAgentProgress(`${call.name} 返回 ${resultText.startsWith('工具执行失败') ? '失败' : '成功'} · ${resultText.slice(0, 90).replace(/\s+/g, ' ')}`, true); input.push({ type: 'function_call_output', call_id: call.call_id, output: resultText }); }
+      for (const call of calls.slice(0, 2)) { const signature = `${call.name}:${call.arguments || ''}`; if (seenCalls.has(signature)) { input.push({ type: 'function_call_output', call_id: call.call_id, output: '已检测到重复调用，请使用已有结果继续回答。' }); continue; } seenCalls.add(signature); showAgentProgress(`第 ${step + 1} 步 · 调用工具 ${call.name} · 参数已接收`, true); let result; try { result = await executeAgentTool(call.name, JSON.parse(call.arguments || '{}')); } catch (error) { result = `工具执行失败：${error.message}`; } const resultText = String(result).slice(0, MAX_CONTEXT); showAgentProgress(`${call.name} 返回 ${resultText.startsWith('工具执行失败') ? '失败' : '成功'} · ${resultText.slice(0, 90).replace(/\s+/g, ' ')}`, true); input.push({ type: 'function_call_output', call_id: call.call_id, output: resultText }); }
     }
     return '网页信息读取步骤已达到上限，请根据已有信息给出结论。';
   }
@@ -1011,7 +1015,9 @@
 
   async function runAction(mode, question = '', providedImages = null) {
     openPanel();
-    ui.send.disabled = true;
+    actionCancelRequested = false;
+    ui.send.disabled = false;
+    ui.send.textContent = '取消';
     const labels = { structure: '页面结构', selection: '选中文本', site: '网站详情', advice: '下一步建议', element: '最近点击', screenshot: '截图分析' };
     const label = labels[mode] || question;
     appendMessage('user', label);
@@ -1044,7 +1050,7 @@
       setPending(pending, `${error.message}\n\n请检查设置后重试。`);
       activeAgentMessage = null;
     } finally {
-      if (serial === requestSerial) ui.send.disabled = false;
+      if (serial === requestSerial) { ui.send.disabled = false; ui.send.textContent = '发送'; }
     }
   }
 
@@ -1136,7 +1142,7 @@
       <aside class="guide-panel" hidden aria-label="页面导览" role="dialog" aria-modal="true">
         <div class="guide-window">
           <header class="guide-header">
-            <div class="guide-header-copy"><h1>页面导览 <span class="guide-version">v1.28.0 · 2026-12-19 19:40</span></h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
+            <div class="guide-header-copy"><h1>页面导览 <span class="guide-version">v1.30.0 · 2026-12-19 19:55</span></h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
             <button class="guide-close" type="button" aria-label="关闭">×</button>
           </header>
           <div class="guide-body">
@@ -1215,6 +1221,7 @@
     }));
     ui.form.addEventListener('submit', (event) => {
       event.preventDefault();
+      if (ui.send.textContent === '取消') { actionCancelRequested = true; ui.send.disabled = true; ui.send.textContent = '取消中…'; return; }
       const question = cleanText(ui.input.value, 3000);
       if (!question) return;
       ui.input.value = '';
