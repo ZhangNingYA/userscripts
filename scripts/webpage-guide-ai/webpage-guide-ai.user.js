@@ -2,8 +2,8 @@
 // @name         网页助手 AI
 // @name:en      Webpage Guide AI
 // @namespace    https://scripts.fulafu.com/
-// @version      1.11.0
-// @lastUpdated  2026-12-19 14:58
+// @version      1.12.0
+// @lastUpdated  2026-12-19 15:05
 // @description  看懂网页结构、网站内容、选中文本和控件作用，并获得下一步建议；支持回答缓存和持久化接口设置。
 // @description:en Map webpage structure, explain site content, selected text, and controls, then suggest practical next steps with answer caching and persistent AI settings.
 // @author       ZhangNingYA
@@ -25,8 +25,8 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '1.11.0';
-  const SCRIPT_RELEASED_AT = '2026-12-19 14:58:00 UTC+8';
+  const SCRIPT_VERSION = '1.12.0';
+  const SCRIPT_RELEASED_AT = '2026-12-19 15:05:00 UTC+8';
   const ROOT_ID = 'webpage-guide-ai-root';
   const STORAGE_KEY = 'webpage-guide-ai-config-v1';
   const MAX_PAGE_TEXT = 10000;
@@ -40,6 +40,8 @@
   const ANSWER_CACHE_TTL_MS = 30 * 60 * 1000;
   const ANSWER_CACHE_LIMIT = 12;
   const LAYOUT_KEY = 'webpage-guide-ai-layout-v1';
+  const PAGE_LOAD_MAX_STEPS = 12;
+  const PAGE_LOAD_WAIT_MS = 650;
   const DEFAULT_CONFIG = {
     endpoint: 'https://api.openai.com/v1/responses',
     model: 'gpt-5.6'
@@ -62,6 +64,7 @@
     .guide-trigger {
       position: fixed; right: 20px; bottom: 20px; z-index: 1;
       width: 48px; height: 48px; display: grid; place-items: center;
+      pointer-events: auto;
       color: #fff; background: #2563eb; border: 0; border-radius: 50%;
       box-shadow: 0 9px 24px rgba(30, 64, 175, .24); cursor: pointer;
       font: 700 20px/1 ui-sans-serif, system-ui, sans-serif;
@@ -125,6 +128,9 @@
     .guide-action { min-height: 70px; padding: 12px; color: #1e40af; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 12px; cursor: pointer; font-size: 12px; font-weight: 800; text-align: left; transition: transform .16s ease, background-color .16s ease, border-color .16s ease; }
     .guide-action::after { content: "→"; display: block; margin-top: 7px; color: #60a5fa; font-size: 13px; }
     .guide-action:hover { background: #dbeafe; border-color: #93c5fd; transform: translateY(-2px); }
+    .guide-load-more { min-height: 36px; margin: -8px 0 18px; padding: 0 11px; color: #2563eb; background: transparent; border: 1px dashed #93c5fd; border-radius: 8px; cursor: pointer; font-size: 11px; font-weight: 800; }
+    .guide-load-more:hover { background: #eff6ff; }
+    .guide-load-more:disabled { opacity: .55; cursor: wait; }
     .guide-messages { display: grid; gap: 12px; }
     .guide-message { padding: 13px 15px; border-radius: 13px; overflow-wrap: anywhere; }
     .guide-message.user { color: #1e40af; background: #eff6ff; }
@@ -198,6 +204,7 @@
   let lastClicked = loadLastClicked();
   let lastSelection = '';
   let requestSerial = 0;
+  let pageLoadActive = false;
 
   function safeRead(key, fallback) {
     try {
@@ -456,7 +463,15 @@
 
   function truncateContext(value, limit = MAX_CONTEXT) {
     const text = String(value ?? '').trim();
-    return text.length > limit ? `${text.slice(0, limit)}\n[网页内容已截断]` : text;
+    return limitWithTail(text, limit, '[网页内容已截断]');
+  }
+
+  function limitWithTail(value, limit, marker = '…') {
+    const text = String(value ?? '').trim();
+    if (text.length <= limit) return text;
+    const headLength = Math.floor((limit - marker.length) * .68);
+    const tailLength = limit - marker.length - headLength;
+    return `${text.slice(0, headLength)}\n${marker}\n${text.slice(-tailLength)}`;
   }
 
   function getMetaDescription() {
@@ -529,7 +544,7 @@
     const clone = root?.cloneNode(true);
     clone?.querySelectorAll('script, style, noscript, svg, nav, footer, aside, form, iframe, [aria-hidden="true"]')
       .forEach((element) => element.remove());
-    const bodyText = cleanText(clone?.innerText || clone?.textContent || '', MAX_PAGE_TEXT);
+    const bodyText = limitWithTail(cleanText(clone?.innerText || clone?.textContent || '', Number.MAX_SAFE_INTEGER), MAX_PAGE_TEXT);
     const headings = [...document.querySelectorAll('h1, h2, h3')]
       .map((element) => cleanInline(element.innerText || element.textContent, 180))
       .filter(Boolean)
@@ -877,6 +892,55 @@
     }
   }
 
+  function getPageScroller() {
+    const candidates = [document.scrollingElement, ...document.querySelectorAll('main, [role="main"]')]
+      .filter(Boolean)
+      .filter((element) => element.scrollHeight > element.clientHeight + 80);
+    return candidates.sort((a, b) => b.scrollHeight - a.scrollHeight)[0] || document.scrollingElement || document.documentElement;
+  }
+
+  function waitForPageLoad() {
+    return new Promise((resolve) => setTimeout(resolve, PAGE_LOAD_WAIT_MS));
+  }
+
+  async function loadMorePage() {
+    if (pageLoadActive) return;
+    pageLoadActive = true;
+    ui.loadMore.disabled = true;
+    ui.loadMore.textContent = '读取中…';
+    openPanel();
+    const scroller = getPageScroller();
+    const isDocumentScroller = scroller === document.scrollingElement || scroller === document.documentElement;
+    const originalTop = isDocumentScroller ? window.scrollY : scroller.scrollTop;
+    const originalLeft = isDocumentScroller ? window.scrollX : scroller.scrollLeft;
+    let stableRounds = 0;
+    let steps = 0;
+    try {
+      for (let step = 0; step < PAGE_LOAD_MAX_STEPS; step += 1) {
+        const beforeHeight = scroller.scrollHeight;
+        if (isDocumentScroller) window.scrollTo({ left: 0, top: beforeHeight, behavior: 'auto' });
+        else scroller.scrollTop = beforeHeight;
+        await waitForPageLoad();
+        const afterHeight = scroller.scrollHeight;
+        steps += 1;
+        stableRounds = afterHeight <= beforeHeight + 20 ? stableRounds + 1 : 0;
+        if (stableRounds >= 2) break;
+      }
+      if (isDocumentScroller) window.scrollTo({ left: originalLeft, top: originalTop, behavior: 'auto' });
+      else {
+        scroller.scrollLeft = originalLeft;
+        scroller.scrollTop = originalTop;
+      }
+      appendMessage('assistant', `已读取 ${steps} 次滚动内容，可以继续分析。`);
+    } catch (_) {
+      appendMessage('assistant', '读取更多内容失败。');
+    } finally {
+      pageLoadActive = false;
+      ui.loadMore.disabled = false;
+      ui.loadMore.textContent = '读取更多内容';
+    }
+  }
+
   function isEditableTarget(target) {
     const element = target instanceof Element ? target : target?.parentElement;
     return Boolean(element?.matches('input, textarea, select, [contenteditable="true"]'));
@@ -913,6 +977,7 @@
                 <div class="guide-context-card"><p class="guide-context-title">最近点击</p><div class="guide-context-row"><span class="guide-clicked"></span></div><button class="guide-context-action" data-action="element" type="button">看作用</button></div>
               </div>
               <div class="guide-actions"><button class="guide-action" data-action="structure" type="button">页面结构</button><button class="guide-action" data-action="selection" type="button">选中文本</button><button class="guide-action" data-action="site" type="button">网站详情</button><button class="guide-action" data-action="advice" type="button">下一步建议</button></div>
+              <button class="guide-load-more" data-action="load-more" type="button">读取更多内容</button>
               <div class="guide-messages" role="log" aria-live="polite"></div>
             </div>
             <form class="guide-settings" hidden>
@@ -947,6 +1012,7 @@
       form: shadow.querySelector('.guide-form'),
       input: shadow.querySelector('.guide-input'),
       send: shadow.querySelector('.guide-send'),
+      loadMore: shadow.querySelector('.guide-load-more'),
       endpoint: shadow.querySelector('#guide-endpoint'),
       model: shadow.querySelector('#guide-model'),
       apiKey: shadow.querySelector('#guide-api-key')
@@ -975,6 +1041,7 @@
         if (!lastClicked) { appendMessage('assistant', '先点击按钮或链接。'); return; }
         runAction('element');
       }
+      if (action === 'load-more') loadMorePage();
       if (action === 'settings') showSettings();
       if (action === 'cancel-settings') showMainView();
     }));
