@@ -2,8 +2,8 @@
 // @name         网页助手 AI
 // @name:en      Webpage Guide AI
 // @namespace    https://scripts.fulafu.com/
-// @version      1.13.0
-// @lastUpdated  2026-12-19 15:10
+// @version      1.14.0
+// @lastUpdated  2026-12-19 15:16
 // @description  看懂网页结构、网站内容、选中文本和控件作用，并获得下一步建议；支持回答缓存和持久化接口设置。
 // @description:en Map webpage structure, explain site content, selected text, and controls, then suggest practical next steps with answer caching and persistent AI settings.
 // @author       ZhangNingYA
@@ -25,8 +25,8 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '1.13.0';
-  const SCRIPT_RELEASED_AT = '2026-12-19 15:10:00 UTC+8';
+  const SCRIPT_VERSION = '1.14.0';
+  const SCRIPT_RELEASED_AT = '2026-12-19 15:16:00 UTC+8';
   const ROOT_ID = 'webpage-guide-ai-root';
   const STORAGE_KEY = 'webpage-guide-ai-config-v1';
   const MAX_PAGE_TEXT = 10000;
@@ -107,11 +107,6 @@
     .guide-header h1 { margin: 0; color: #102a43; font-size: 22px; line-height: 1.15; letter-spacing: -.03em; }
     .guide-location { margin: 7px 0 0; color: #627d98; font-size: 12px; }
     .guide-host { max-width: 360px; color: #1e40af; font-weight: 750; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; white-space: nowrap; }
-    .guide-header-tools { display: flex; align-items: center; gap: 8px; }
-    .guide-window-tool { width: 36px; height: 36px; padding: 0; color: #486581; background: #f1f5f9; border: 1px solid #d9e2ec; border-radius: 9px; cursor: pointer; font-size: 16px; line-height: 1; }
-    .guide-window-tool:hover { color: #102a43; background: #e0ecff; }
-    .guide-settings-open { min-height: 36px; padding: 0 11px; color: #486581; background: #f1f5f9; border: 1px solid #d9e2ec; border-radius: 9px; cursor: pointer; font-size: 11px; font-weight: 800; }
-    .guide-settings-open:hover { color: #102a43; background: #e0ecff; }
     .guide-close { width: 38px; height: 38px; flex: 0 0 38px; color: #486581; background: #f1f5f9; border: 1px solid #d9e2ec; border-radius: 10px; cursor: pointer; font-size: 23px; line-height: 1; }
     .guide-close:hover { color: #102a43; background: #e0ecff; }
     .guide-body { min-height: 0; flex: 1; overflow-y: auto; padding: 24px 26px; }
@@ -168,7 +163,9 @@
     .guide-send { min-width: 74px; min-height: 46px; padding: 0 14px; color: #fff; background: #2563eb; border: 1px solid #2563eb; border-radius: 10px; cursor: pointer; font-size: 12px; font-weight: 800; }
     .guide-send:hover { background: #1d4ed8; }
     .guide-send:disabled { opacity: .55; cursor: wait; }
-    .guide-footer-note { width: min(760px, 100%); margin: 7px auto 0; color: #829ab1; font-size: 10px; }
+    .guide-footer-note { width: min(760px, 100%); display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 7px auto 0; color: #829ab1; font-size: 10px; }
+    .guide-settings-link { flex: 0 0 auto; padding: 0; color: #2563eb; background: transparent; border: 0; cursor: pointer; font-size: 10px; font-weight: 800; }
+    .guide-settings-link:hover { color: #1d4ed8; }
     .guide-settings { display: grid; gap: 13px; }
     .guide-settings h2 { margin: 0; color: #1e3a8a; font-size: 18px; }
     .guide-settings p { margin: -6px 0 0; color: #627d98; font-size: 12px; }
@@ -650,9 +647,6 @@
       if (layout.height) ui.window.style.height = `${Math.min(Math.max(layout.height, 420), maxHeight)}px`;
       else ui.window.style.removeProperty('height');
     }
-    ui.expand.textContent = layout.expanded ? '↙' : '↗';
-    ui.expand.title = layout.expanded ? '恢复窗口大小' : '展开窗口';
-    ui.expand.setAttribute('aria-label', ui.expand.title);
   }
 
   function toggleExpanded() {
@@ -984,7 +978,7 @@
         <div class="guide-window">
           <header class="guide-header">
             <div class="guide-header-copy"><h1>页面导览</h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
-            <div class="guide-header-tools"><button class="guide-settings-open" data-action="settings" type="button">设置</button><button class="guide-window-tool" data-window-action="minimize" type="button" title="缩小窗口" aria-label="缩小窗口">−</button><button class="guide-window-tool" data-window-action="expand" type="button" title="展开窗口" aria-label="展开窗口">↗</button><button class="guide-close" type="button" aria-label="关闭">×</button></div>
+            <button class="guide-close" type="button" aria-label="关闭">×</button>
           </header>
           <div class="guide-body">
             <div class="guide-main">
@@ -1007,7 +1001,7 @@
               <p>设置会自动保存，跨网站可用。</p>
             </form>
           </div>
-          <footer class="guide-footer"><form class="guide-form"><textarea class="guide-input" rows="2" placeholder="输入问题…"></textarea><button class="guide-send" type="submit">发送</button></form><p class="guide-footer-note">Enter 发送 · Shift + Enter 换行 · Ctrl + Alt + A 展开/关闭</p></footer>
+          <footer class="guide-footer"><form class="guide-form"><textarea class="guide-input" rows="2" placeholder="输入问题…"></textarea><button class="guide-send" type="submit">发送</button></form><p class="guide-footer-note"><span>Enter 发送 · Shift + Enter 换行 · Ctrl + Alt + A 展开/关闭</span><button class="guide-settings-link" data-action="settings" type="button">设置</button></p></footer>
           <div class="guide-resize-handle" role="separator" aria-label="拖动调整窗口大小"></div>
         </div>
       </aside>`;
@@ -1018,7 +1012,6 @@
       window: shadow.querySelector('.guide-window'),
       resize: shadow.querySelector('.guide-resize-handle'),
       close: shadow.querySelector('.guide-close'),
-      expand: shadow.querySelector('[data-window-action="expand"]'),
       main: shadow.querySelector('.guide-main'),
       settings: shadow.querySelector('.guide-settings'),
       notice: shadow.querySelector('.guide-notice'),
@@ -1040,8 +1033,6 @@
     updateContext();
     ui.trigger.addEventListener('click', openPanel);
     ui.close.addEventListener('click', closePanel);
-    shadow.querySelector('[data-window-action="minimize"]').addEventListener('click', closePanel);
-    ui.expand.addEventListener('click', toggleExpanded);
     shadow.querySelector('.guide-header').addEventListener('pointerdown', startDrag);
     ui.resize.addEventListener('pointerdown', startResize);
     ui.panel.addEventListener('click', (event) => {
