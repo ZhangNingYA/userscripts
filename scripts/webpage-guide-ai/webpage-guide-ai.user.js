@@ -2,7 +2,7 @@
 // @name         网页助手 AI
 // @name:en      Webpage Guide AI
 // @namespace    https://scripts.fulafu.com/
-// @version      1.23.0
+// @version      1.25.0
 // @lastUpdated  2026-12-19 19:15
 // @description  看懂网页结构、网站内容、选中文本和控件作用，并获得下一步建议；支持回答缓存和持久化接口设置。
 // @description:en Map webpage structure, explain site content, selected text, and controls, then suggest practical next steps with answer caching and persistent AI settings.
@@ -25,8 +25,8 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '1.23.0';
-  const SCRIPT_RELEASED_AT = '2026-12-19 19:15:00 UTC+8';
+  const SCRIPT_VERSION = '1.25.0';
+  const SCRIPT_RELEASED_AT = '2026-12-19 19:40:00 UTC+8';
   const ROOT_ID = 'webpage-guide-ai-root';
   const STORAGE_KEY = 'webpage-guide-ai-config-v1';
   const MAX_PAGE_TEXT = 10000;
@@ -597,6 +597,8 @@
     );
   }
 
+  function getVisibleLinks() { return [...document.querySelectorAll('a[href]')].filter((link) => link.getClientRects().length).slice(0, 80).map((link, index) => `${index + 1}. ${cleanInline(link.innerText || link.getAttribute('aria-label') || '', 120) || '无文字链接'} -> ${link.href}`).join('\n'); }
+
   function getPageContext() {
     const root = document.querySelector('main, [role="main"], article') || document.body;
     const clone = root?.cloneNode(true);
@@ -615,7 +617,7 @@
       `页面结构区块：\n${getStructuralContext()}`,
       `页面标题层级：${headings || '无'}`,
       `主要可见内容：\n${bodyText || '无'}`,
-      `页面上的常见操作：\n${getVisibleControls() || '无'}`,
+      `页面上的常见操作：\n${getVisibleControls() || '无'}\n\n可访问链接：\n${getVisibleLinks() || '无'}`,
       `图片和媒体文字信息：\n${getMediaContext()}`
     ].join('\n\n');
     return truncateContext(context);
@@ -910,9 +912,10 @@
   function showAgentProgress(text) { if (!activeAgentMessage) return; const body = activeAgentMessage.querySelector('.guide-message-body'); if (body) body.innerHTML = `<div class=\"agent-progress\">${text}</div>`; }
 
   const AGENT_MAX_STEPS = 8;
-  const AGENT_TOOLS = [{ type: 'function', name: 'read_page', description: '读取当前网页结构和主要内容', parameters: { type: 'object', properties: {} } }, { type: 'function', name: 'read_selection', description: '读取当前选中的网页文字', parameters: { type: 'object', properties: {} } }, { type: 'function', name: 'inspect_element', description: '读取最近点击的网页控件信息', parameters: { type: 'object', properties: {} } }, { type: 'function', name: 'load_more_content', description: '向下滚动并加载更多内容', parameters: { type: 'object', properties: {} } }, { type: 'function', name: 'fetch_logged_in_link', description: '使用当前登录状态读取同源链接', parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] } }, { type: 'function', name: 'send_to_qq', description: '把简短内容发送到配置好的 QQ 通知接口', parameters: { type: 'object', properties: { title: { type: 'string' }, content: { type: 'string' } }, required: ['content'] } }, { type: 'function', name: 'click_element', description: '点击当前网页中安全的按钮或链接', parameters: { type: 'object', properties: { selector: { type: 'string' } }, required: ['selector'] } }, { type: 'function', name: 'fill_form_field', description: '填写当前网页中的普通文本字段', parameters: { type: 'object', properties: { selector: { type: 'string' }, value: { type: 'string' } }, required: ['selector', 'value'] } }];
+  const AGENT_TOOLS = [{ type: 'function', name: 'read_page', description: '读取当前网页结构、主要内容和可见链接', parameters: { type: 'object', properties: {} } }, { type: 'function', name: 'find_link', description: '按按钮或链接文字查找页面中的可访问链接', parameters: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } }, { type: 'function', name: 'read_selection', description: '读取当前选中的网页文字', parameters: { type: 'object', properties: {} } }, { type: 'function', name: 'inspect_element', description: '读取最近点击的网页控件信息', parameters: { type: 'object', properties: {} } }, { type: 'function', name: 'load_more_content', description: '向下滚动并加载更多内容', parameters: { type: 'object', properties: {} } }, { type: 'function', name: 'fetch_logged_in_link', description: '使用当前登录状态读取同源链接', parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] } }, { type: 'function', name: 'send_to_qq', description: '把简短内容发送到配置好的 QQ 通知接口', parameters: { type: 'object', properties: { title: { type: 'string' }, content: { type: 'string' } }, required: ['content'] } }, { type: 'function', name: 'click_element', description: '点击当前网页中安全的按钮或链接', parameters: { type: 'object', properties: { selector: { type: 'string' } }, required: ['selector'] } }, { type: 'function', name: 'fill_form_field', description: '填写当前网页中的普通文本字段', parameters: { type: 'object', properties: { selector: { type: 'string' }, value: { type: 'string' } }, required: ['selector', 'value'] } }];
   async function executeAgentTool(name, args = {}) {
     if (name === 'read_page') return getPageContext();
+    if (name === 'find_link') { const query = String(args.text || '').trim().toLowerCase(); const matches = [...document.querySelectorAll('a[href]')].filter((link) => link.getClientRects().length && `${link.innerText || ''} ${link.getAttribute('aria-label') || ''}`.toLowerCase().includes(query)).slice(0, 10); return matches.length ? matches.map((link) => `${cleanInline(link.innerText || link.getAttribute('aria-label') || '', 120)} -> ${link.href}`).join('\n') : '没有找到匹配的可见链接。'; }
     if (name === 'read_selection') return getSelectionText() || '当前没有选中文本。';
     if (name === 'inspect_element') return lastClicked?.detail || '没有最近点击记录。';
     if (name === 'load_more_content') { await loadMorePage({ announce: false }); return getPageContext(); }
@@ -1122,7 +1125,7 @@
       <aside class="guide-panel" hidden aria-label="页面导览" role="dialog" aria-modal="true">
         <div class="guide-window">
           <header class="guide-header">
-            <div class="guide-header-copy"><h1>页面导览 <span class="guide-version">v1.23.0 · 2026-12-19 19:15</span></h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
+            <div class="guide-header-copy"><h1>页面导览 <span class="guide-version">v1.25.0 · 2026-12-19 19:40</span></h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
             <button class="guide-close" type="button" aria-label="关闭">×</button>
           </header>
           <div class="guide-body">
@@ -1140,7 +1143,7 @@
               <h2>接口设置</h2>
               <p>OpenAI Responses 或兼容接口。</p>
               <div class="guide-field"><label for="guide-endpoint">接口地址</label><input id="guide-endpoint" autocomplete="url" spellcheck="false"></div>
-              <div class="guide-field"><label for="guide-model">模型名称</label><input id="guide-model" autocomplete="off" spellcheck="false"></div>
+              <div class="guide-field"><label for="guide-model">模型名称</label><input id="guide-model" list="guide-model-options" autocomplete="off" spellcheck="false"><datalist id="guide-model-options"><option value="gpt-5.6"></option><option value="gpt-5"></option><option value="gpt-4.1"></option><option value="gpt-4o"></option><option value="claude-sonnet-4-5"></option><option value="gemini-2.5-pro"></option></datalist></div>
               <div class="guide-field"><label for="guide-api-key">API key</label><input id="guide-api-key" type="password" autocomplete="off" spellcheck="false"></div>
               <div class="guide-settings-actions"><button class="guide-save" type="submit">保存并返回</button><button class="guide-cancel" data-action="cancel-settings" type="button">取消</button></div>
               <p>设置会自动保存，跨网站可用。</p>
