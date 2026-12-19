@@ -2,8 +2,8 @@
 // @name         网页助手 AI
 // @name:en      Webpage Guide AI
 // @namespace    https://scripts.fulafu.com/
-// @version      1.9.0
-// @lastUpdated  2026-12-19 14:48
+// @version      1.10.0
+// @lastUpdated  2026-12-19 14:52
 // @description  看懂网页结构、网站内容、选中文本和控件作用，并获得下一步建议；支持回答缓存和持久化接口设置。
 // @description:en Map webpage structure, explain site content, selected text, and controls, then suggest practical next steps with answer caching and persistent AI settings.
 // @author       ZhangNingYA
@@ -25,8 +25,8 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '1.9.0';
-  const SCRIPT_RELEASED_AT = '2026-12-19 14:48:00 UTC+8';
+  const SCRIPT_VERSION = '1.10.0';
+  const SCRIPT_RELEASED_AT = '2026-12-19 14:52:00 UTC+8';
   const ROOT_ID = 'webpage-guide-ai-root';
   const STORAGE_KEY = 'webpage-guide-ai-config-v1';
   const MAX_PAGE_TEXT = 10000;
@@ -636,6 +636,17 @@
     openPanel();
   }
 
+  function handlePrimaryShortcut() {
+    if (ui.panel.hidden || !layout.expanded) {
+      layout.expanded = true;
+      saveLayout();
+      applyLayout();
+      openPanel();
+      return;
+    }
+    closePanel();
+  }
+
   function startDrag(event) {
     if (event.button > 0) return;
     const target = event.target instanceof Element ? event.target : event.target?.parentElement;
@@ -874,7 +885,7 @@
   function handleShortcut(event) {
     if (!event.ctrlKey || !event.altKey || event.shiftKey || event.metaKey || event.isComposing || isEditableTarget(event.target)) return;
     const key = event.key.toLowerCase();
-    const action = key === 'a' ? () => toggleExpanded() : null;
+    const action = key === 'a' ? handlePrimaryShortcut : null;
     if (!action) return;
     event.preventDefault();
     action();
