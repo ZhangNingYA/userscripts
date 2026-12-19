@@ -2,8 +2,8 @@
 // @name         网页助手 AI
 // @name:en      Webpage Guide AI
 // @namespace    https://scripts.fulafu.com/
-// @version      1.6.0
-// @lastUpdated  2026-12-19 14:21
+// @version      1.7.0
+// @lastUpdated  2026-12-19 14:30
 // @description  看懂网页结构、网站内容、选中文本和控件作用，并获得下一步建议；支持回答缓存和持久化接口设置。
 // @description:en Map webpage structure, explain site content, selected text, and controls, then suggest practical next steps with answer caching and persistent AI settings.
 // @author       ZhangNingYA
@@ -25,8 +25,8 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '1.6.0';
-  const SCRIPT_RELEASED_AT = '2026-12-19 14:21:30 UTC+8';
+  const SCRIPT_VERSION = '1.7.0';
+  const SCRIPT_RELEASED_AT = '2026-12-19 14:30:00 UTC+8';
   const ROOT_ID = 'webpage-guide-ai-root';
   const STORAGE_KEY = 'webpage-guide-ai-config-v1';
   const MAX_PAGE_TEXT = 10000;
@@ -84,6 +84,7 @@
     .guide-panel[hidden], .guide-panel [hidden] { display: none !important; }
     .guide-window {
       width: min(860px, 100%); height: min(780px, calc(100vh - 56px));
+      position: relative;
       display: flex; flex-direction: column; overflow: hidden;
       color: #172b4d; background: #ffffff;
       border: 1px solid #d7e0ea; border-radius: 24px;
@@ -91,6 +92,9 @@
       pointer-events: auto;
     }
     .guide-window.expanded { width: min(1120px, 100%); height: min(900px, calc(100vh - 32px)); }
+    .guide-resize-handle { position: absolute; right: 4px; bottom: 4px; width: 22px; height: 22px; cursor: nwse-resize; touch-action: none; }
+    .guide-resize-handle::after { content: ""; position: absolute; right: 2px; bottom: 2px; width: 10px; height: 10px; border-right: 2px solid #60a5fa; border-bottom: 2px solid #60a5fa; opacity: .75; }
+    .guide-window.expanded .guide-resize-handle { display: none; }
     .guide-header {
       display: flex; align-items: center; justify-content: space-between; gap: 22px;
       padding: 22px 26px 20px; background: #f8fafc; border-bottom: 1px solid #d9e2ec;
@@ -172,6 +176,7 @@
       .guide-panel { padding: 10px; }
       .guide-window { height: calc(100vh - 20px); border-radius: 18px; }
       .guide-window.expanded { width: 100%; height: calc(100vh - 20px); }
+      .guide-resize-handle { right: 2px; bottom: 2px; }
       .guide-header { padding: 18px; }
       .guide-body { padding: 18px; }
       .guide-footer { padding: 14px 18px 16px; }
@@ -240,10 +245,12 @@
       const parsed = typeof stored === 'string' ? JSON.parse(stored) : stored;
       return {
         position: ['center', 'left', 'right'].includes(parsed?.position) ? parsed.position : 'center',
-        expanded: Boolean(parsed?.expanded)
+        expanded: Boolean(parsed?.expanded),
+        width: Number.isFinite(parsed?.width) ? parsed.width : 0,
+        height: Number.isFinite(parsed?.height) ? parsed.height : 0
       };
     } catch (_) {
-      return { position: 'center', expanded: false };
+      return { position: 'center', expanded: false, width: 0, height: 0 };
     }
   }
 
@@ -586,6 +593,17 @@
     ui.panel.classList.toggle('position-left', layout.position === 'left');
     ui.panel.classList.toggle('position-right', layout.position === 'right');
     ui.window.classList.toggle('expanded', layout.expanded);
+    if (layout.expanded) {
+      ui.window.style.removeProperty('width');
+      ui.window.style.removeProperty('height');
+    } else {
+      const maxWidth = Math.max(320, window.innerWidth - (window.innerWidth <= 680 ? 20 : 56));
+      const maxHeight = Math.max(360, window.innerHeight - (window.innerWidth <= 680 ? 20 : 56));
+      if (layout.width) ui.window.style.width = `${Math.min(Math.max(layout.width, 520), maxWidth)}px`;
+      else ui.window.style.removeProperty('width');
+      if (layout.height) ui.window.style.height = `${Math.min(Math.max(layout.height, 420), maxHeight)}px`;
+      else ui.window.style.removeProperty('height');
+    }
     ui.expand.textContent = layout.expanded ? '↙' : '↗';
     ui.expand.title = layout.expanded ? '恢复窗口大小' : '展开窗口';
     ui.expand.setAttribute('aria-label', ui.expand.title);
@@ -602,6 +620,32 @@
     saveLayout();
     applyLayout();
     openPanel();
+  }
+
+  function startResize(event) {
+    if (layout.expanded || event.button > 0) return;
+    event.preventDefault();
+    const startRect = ui.window.getBoundingClientRect();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const pointerId = event.pointerId;
+    const move = (moveEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
+      moveEvent.preventDefault();
+      layout.width = startRect.width + moveEvent.clientX - startX;
+      layout.height = startRect.height + moveEvent.clientY - startY;
+      applyLayout();
+    };
+    const end = (endEvent) => {
+      if (endEvent.pointerId !== pointerId) return;
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+      saveLayout();
+    };
+    window.addEventListener('pointermove', move, { passive: false });
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
   }
 
   function showMainView() {
@@ -823,7 +867,8 @@
               <p>接口地址、模型和 API key 会保存在用户脚本管理器的本地存储中，脚本更新和切换网站后会继续使用。</p>
             </form>
           </div>
-          <footer class="guide-footer"><form class="guide-form"><textarea class="guide-input" rows="2" placeholder="例如：这个页面适合做什么？我下一步该怎么做？"></textarea><button class="guide-send" type="submit">发送</button></form><p class="guide-footer-note">Enter 发送，Shift + Enter 换行。Ctrl + Alt + A 缩放，Ctrl + Alt + [ / ] 调整位置。</p></footer>
+          <footer class="guide-footer"><form class="guide-form"><textarea class="guide-input" rows="2" placeholder="例如：这个页面适合做什么？我下一步该怎么做？"></textarea><button class="guide-send" type="submit">发送</button></form><p class="guide-footer-note">Enter 发送，Shift + Enter 换行。Ctrl + Alt + A 缩放，Ctrl + Alt + [ / ] 调整位置。拖动右下角调整窗口大小。</p></footer>
+          <div class="guide-resize-handle" role="separator" aria-label="拖动调整窗口大小"></div>
         </div>
       </aside>`;
     document.documentElement.appendChild(host);
@@ -831,6 +876,7 @@
       trigger: shadow.querySelector('.guide-trigger'),
       panel: shadow.querySelector('.guide-panel'),
       window: shadow.querySelector('.guide-window'),
+      resize: shadow.querySelector('.guide-resize-handle'),
       close: shadow.querySelector('.guide-close'),
       expand: shadow.querySelector('[data-window-action="expand"]'),
       main: shadow.querySelector('.guide-main'),
@@ -855,6 +901,7 @@
     ui.close.addEventListener('click', closePanel);
     shadow.querySelector('[data-window-action="minimize"]').addEventListener('click', closePanel);
     ui.expand.addEventListener('click', toggleExpanded);
+    ui.resize.addEventListener('pointerdown', startResize);
     ui.panel.addEventListener('click', (event) => {
       if (event.target === ui.panel) closePanel();
     });
@@ -893,6 +940,7 @@
     });
     if (typeof GM_registerMenuCommand === 'function') GM_registerMenuCommand('网页助手：打开接口设置', showSettings);
     document.addEventListener('keydown', handleShortcut, true);
+    window.addEventListener('resize', applyLayout);
     document.addEventListener('click', captureClick, true);
     document.addEventListener('selectionchange', updateContext);
   }
