@@ -2,8 +2,8 @@
 // @name         网页助手 AI
 // @name:en      Webpage Guide AI
 // @namespace    https://scripts.fulafu.com/
-// @version      1.30.0
-// @lastUpdated  2026-12-19 19:48
+// @version      1.31.0
+// @lastUpdated  2026-12-19 19:52
 // @description  看懂网页结构、网站内容、选中文本和控件作用，并获得下一步建议；支持回答缓存和持久化接口设置。
 // @description:en Map webpage structure, explain site content, selected text, and controls, then suggest practical next steps with answer caching and persistent AI settings.
 // @author       ZhangNingYA
@@ -25,8 +25,8 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '1.30.0';
-  const SCRIPT_RELEASED_AT = '2026-12-19 19:48:00 UTC+8';
+  const SCRIPT_VERSION = '1.31.0';
+  const SCRIPT_RELEASED_AT = '2026-12-19 19:52:00 UTC+8';
   const ROOT_ID = 'webpage-guide-ai-root';
   const STORAGE_KEY = 'webpage-guide-ai-config-v1';
   const MAX_PAGE_TEXT = 10000;
@@ -958,19 +958,24 @@
     return answer.trim() || '流式接口没有返回可显示的文字。';
   }
 
+  const MAX_AGENT_REQUEST_CHARS = 30000;
+  function boundAgentInput(input) { let items = input.map((item) => ({ ...item })); const size = () => JSON.stringify(items).length; if (size() <= MAX_AGENT_REQUEST_CHARS) return items; const keep = items.slice(0, 2); const tail = items.slice(-6); items = [...keep, ...tail]; while (size() > MAX_AGENT_REQUEST_CHARS && items.length > 2) { const index = items.length > 3 ? 2 : items.length - 1; const item = items[index]; if (typeof item?.output === 'string') item.output = item.output.slice(-6000); else if (typeof item?.content === 'string') item.content = item.content.slice(-6000); else items.splice(index, 1); } return items; }
+
   async function requestResponsesAgent(endpoint, headers, body) {
-    let input = body.input;
+    let input = boundAgentInput(body.input);
     const seenCalls = new Set();
     for (let step = 0; step < AGENT_MAX_STEPS; step += 1) {
       if (actionCancelRequested) throw new Error('已取消本次任务。');
       showAgentProgress(`第 ${step + 1} 步 · 等待模型决定下一步`);
+      input = boundAgentInput(input);
       const response = await requestAgentPayload(endpoint, headers, { ...body, input, tools: AGENT_TOOLS });
       const data = JSON.parse(response.text || '{}');
       if (response.status < 200 || response.status >= 300) throw new Error(data?.error?.message || `接口请求失败（HTTP ${response.status}）`);
       const calls = (data.output || []).filter((item) => item?.type === 'function_call' && item.call_id);
       if (!calls.length) { showAgentProgress(step === 0 ? '模型未调用工具 · 直接生成回答' : '工具调用完成 · 正在流式生成答案…'); try { return await requestResponsesStream(endpoint, headers, { ...body, input }); } catch (error) { return extractResponseText(data) || `流式输出失败：${error.message}`; } }
-      input = [...input, ...(data.output || [])];
-      for (const call of calls.slice(0, 2)) { const signature = `${call.name}:${call.arguments || ''}`; if (seenCalls.has(signature)) { input.push({ type: 'function_call_output', call_id: call.call_id, output: '已检测到重复调用，请使用已有结果继续回答。' }); continue; } seenCalls.add(signature); showAgentProgress(`第 ${step + 1} 步 · 调用工具 ${call.name} · 参数已接收`, true); let result; try { result = await executeAgentTool(call.name, JSON.parse(call.arguments || '{}')); } catch (error) { result = `工具执行失败：${error.message}`; } const resultText = String(result).slice(0, MAX_CONTEXT); showAgentProgress(`${call.name} 返回 ${resultText.startsWith('工具执行失败') ? '失败' : '成功'} · ${resultText.slice(0, 90).replace(/\s+/g, ' ')}`, true); input.push({ type: 'function_call_output', call_id: call.call_id, output: resultText }); }
+      input = boundAgentInput([...input, ...(data.output || [])]);
+      for (const call of calls.slice(0, 2)) { const signature = `${call.name}:${call.arguments || ''}`; if (seenCalls.has(signature)) { input.push({ type: 'function_call_output', call_id: call.call_id, output: '已检测到重复调用，请使用已有结果继续回答。' }); continue; } seenCalls.add(signature); showAgentProgress(`第 ${step + 1} 步 · 调用工具 ${call.name} · 参数已接收`, true); let result; try { result = await executeAgentTool(call.name, JSON.parse(call.arguments || '{}')); } catch (error) { result = `工具执行失败：${error.message}`; } const resultText = String(result).slice(0, MAX_CONTEXT); showAgentProgress(`${call.name} 返回 ${resultText.startsWith('工具执行失败') ? '失败' : '成功'} · ${resultText.slice(0, 90).replace(/\s+/g, ' ')}`, true); input.push({ type: 'function_call_output', call_id: call.call_id, output: resultText });
+        input = boundAgentInput(input); }
     }
     return '网页信息读取步骤已达到上限，请根据已有信息给出结论。';
   }
@@ -1142,7 +1147,7 @@
       <aside class="guide-panel" hidden aria-label="页面导览" role="dialog" aria-modal="true">
         <div class="guide-window">
           <header class="guide-header">
-            <div class="guide-header-copy"><h1>页面导览 <span class="guide-version">v1.30.0 · 2026-12-19 19:48</span></h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
+            <div class="guide-header-copy"><h1>页面导览 <span class="guide-version">v1.31.0 · 2026-12-19 19:52</span></h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
             <button class="guide-close" type="button" aria-label="关闭">×</button>
           </header>
           <div class="guide-body">
