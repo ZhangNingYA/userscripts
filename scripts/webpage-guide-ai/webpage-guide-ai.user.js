@@ -2,8 +2,8 @@
 // @name         网页助手 AI
 // @name:en      Webpage Guide AI
 // @namespace    https://scripts.fulafu.com/
-// @version      1.5.0
-// @lastUpdated  2026-12-19 14:10
+// @version      1.6.0
+// @lastUpdated  2026-12-19 14:21
 // @description  看懂网页结构、网站内容、选中文本和控件作用，并获得下一步建议；支持回答缓存和持久化接口设置。
 // @description:en Map webpage structure, explain site content, selected text, and controls, then suggest practical next steps with answer caching and persistent AI settings.
 // @author       ZhangNingYA
@@ -25,8 +25,8 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '1.5.0';
-  const SCRIPT_RELEASED_AT = '2026-12-19 14:10:00 UTC+8';
+  const SCRIPT_VERSION = '1.6.0';
+  const SCRIPT_RELEASED_AT = '2026-12-19 14:21:30 UTC+8';
   const ROOT_ID = 'webpage-guide-ai-root';
   const STORAGE_KEY = 'webpage-guide-ai-config-v1';
   const MAX_PAGE_TEXT = 10000;
@@ -778,21 +778,13 @@
   }
 
   function handleShortcut(event) {
-    if (!event.altKey || !event.shiftKey || event.ctrlKey || event.metaKey || event.isComposing || isEditableTarget(event.target)) return;
+    if (!event.ctrlKey || !event.altKey || event.shiftKey || event.metaKey || event.isComposing || isEditableTarget(event.target)) return;
     const key = event.key.toLowerCase();
-    const shortcuts = {
-      g: () => (ui.panel.hidden ? openPanel() : closePanel()),
-      m: () => closePanel(),
-      e: () => toggleExpanded(),
-      arrowleft: () => setPanelPosition('left'),
-      arrowright: () => setPanelPosition('right'),
-      c: () => setPanelPosition('center'),
-      '1': () => runAction('structure'),
-      '2': () => runAction('selection'),
-      '3': () => runAction('site'),
-      '4': () => runAction('advice')
-    };
-    const action = shortcuts[key];
+    const action = {
+      a: () => toggleExpanded(),
+      '[': () => setPanelPosition('left'),
+      ']': () => setPanelPosition('right')
+    }[key];
     if (!action) return;
     event.preventDefault();
     action();
@@ -831,7 +823,7 @@
               <p>接口地址、模型和 API key 会保存在用户脚本管理器的本地存储中，脚本更新和切换网站后会继续使用。</p>
             </form>
           </div>
-          <footer class="guide-footer"><form class="guide-form"><textarea class="guide-input" rows="2" placeholder="例如：这个页面适合做什么？我下一步该怎么做？"></textarea><button class="guide-send" type="submit">发送</button></form><p class="guide-footer-note">Enter 发送，Shift + Enter 换行。Alt + Shift + G 开关窗口，Alt + Shift + ← / → 调整位置。</p></footer>
+          <footer class="guide-footer"><form class="guide-form"><textarea class="guide-input" rows="2" placeholder="例如：这个页面适合做什么？我下一步该怎么做？"></textarea><button class="guide-send" type="submit">发送</button></form><p class="guide-footer-note">Enter 发送，Shift + Enter 换行。Ctrl + Alt + A 缩放，Ctrl + Alt + [ / ] 调整位置。</p></footer>
         </div>
       </aside>`;
     document.documentElement.appendChild(host);
