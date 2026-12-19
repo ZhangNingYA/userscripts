@@ -2,7 +2,7 @@
 // @name         网页助手 AI
 // @name:en      Webpage Guide AI
 // @namespace    https://scripts.fulafu.com/
-// @version      1.19.0
+// @version      1.21.0
 // @lastUpdated  2026-12-19 19:05
 // @description  看懂网页结构、网站内容、选中文本和控件作用，并获得下一步建议；支持回答缓存和持久化接口设置。
 // @description:en Map webpage structure, explain site content, selected text, and controls, then suggest practical next steps with answer caching and persistent AI settings.
@@ -25,8 +25,8 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '1.19.0';
-  const SCRIPT_RELEASED_AT = '2026-12-19 19:05:00 UTC+8';
+  const SCRIPT_VERSION = '1.21.0';
+  const SCRIPT_RELEASED_AT = '2026-12-19 19:35:00 UTC+8';
   const ROOT_ID = 'webpage-guide-ai-root';
   const STORAGE_KEY = 'webpage-guide-ai-config-v1';
   const MAX_PAGE_TEXT = 10000;
@@ -105,6 +105,7 @@
       cursor: move; touch-action: none;
     }
     .guide-header-copy { min-width: 0; }
+    .guide-version { margin-left: 8px; color: #8aa0b5; font-size: 10px; font-weight: 500; letter-spacing: .02em; vertical-align: middle; }
     .guide-header h1 { margin: 0; color: #102a43; font-size: 22px; line-height: 1.15; letter-spacing: -.03em; }
     .guide-location { margin: 7px 0 0; color: #627d98; font-size: 12px; }
     .guide-host { max-width: 360px; color: #1e40af; font-weight: 750; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; white-space: nowrap; }
@@ -205,6 +206,7 @@
   let lastClicked = loadLastClicked();
   let lastSelection = '';
   let requestSerial = 0;
+  let activeAgentMessage = null;
   let pageLoadActive = false;
 
   function safeRead(key, fallback) {
@@ -905,6 +907,8 @@
     }
   }
 
+  function showAgentProgress(text) { if (!activeAgentMessage) return; const body = activeAgentMessage.querySelector('.guide-message-body'); if (body) body.innerHTML = `<div class=\"agent-progress\">${text}</div>`; }
+
   const AGENT_MAX_STEPS = 5;
   const AGENT_TOOLS = [{ type: 'function', name: 'read_page', description: '读取当前网页结构和主要内容', parameters: { type: 'object', properties: {} } }, { type: 'function', name: 'read_selection', description: '读取当前选中的网页文字', parameters: { type: 'object', properties: {} } }, { type: 'function', name: 'inspect_element', description: '读取最近点击的网页控件信息', parameters: { type: 'object', properties: {} } }, { type: 'function', name: 'load_more_content', description: '向下滚动并加载更多内容', parameters: { type: 'object', properties: {} } }, { type: 'function', name: 'fetch_logged_in_link', description: '使用当前登录状态读取同源链接', parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] } }, { type: 'function', name: 'send_to_qq', description: '把简短内容发送到配置好的 QQ 通知接口', parameters: { type: 'object', properties: { title: { type: 'string' }, content: { type: 'string' } }, required: ['content'] } }, { type: 'function', name: 'click_element', description: '点击当前网页中安全的按钮或链接', parameters: { type: 'object', properties: { selector: { type: 'string' } }, required: ['selector'] } }, { type: 'function', name: 'fill_form_field', description: '填写当前网页中的普通文本字段', parameters: { type: 'object', properties: { selector: { type: 'string' }, value: { type: 'string' } }, required: ['selector', 'value'] } }];
   async function executeAgentTool(name, args = {}) {
@@ -925,13 +929,14 @@
   async function requestResponsesAgent(endpoint, headers, body) {
     let input = body.input;
     for (let step = 0; step < AGENT_MAX_STEPS; step += 1) {
+      showAgentProgress(`正在请求模型（第 ${step + 1} 步）…`);
       const response = await requestAgentPayload(endpoint, headers, { ...body, input, tools: AGENT_TOOLS });
       const data = JSON.parse(response.text || '{}');
       if (response.status < 200 || response.status >= 300) throw new Error(data?.error?.message || `接口请求失败（HTTP ${response.status}）`);
       const calls = (data.output || []).filter((item) => item?.type === 'function_call' && item.call_id);
       if (!calls.length) return extractResponseText(data) || '接口没有返回可显示的文字。';
       input = [...input, ...(data.output || [])];
-      for (const call of calls) { let result; try { result = await executeAgentTool(call.name, JSON.parse(call.arguments || '{}')); } catch (error) { result = `工具执行失败：${error.message}`; } input.push({ type: 'function_call_output', call_id: call.call_id, output: String(result).slice(0, MAX_CONTEXT) }); }
+      for (const call of calls) { showAgentProgress(`调用工具：${call.name}`); let result; try { result = await executeAgentTool(call.name, JSON.parse(call.arguments || '{}')); } catch (error) { result = `工具执行失败：${error.message}`; } input.push({ type: 'function_call_output', call_id: call.call_id, output: String(result).slice(0, MAX_CONTEXT) }); }
     }
     return '网页信息读取步骤已达到上限，请根据已有信息给出结论。';
   }
@@ -981,6 +986,7 @@
     const label = labels[mode] || question;
     appendMessage('user', label);
     const pending = appendMessage('assistant', '', true);
+    activeAgentMessage = pending;
     const serial = ++requestSerial;
     try {
       if (!['selection', 'element', 'screenshot'].includes(mode)) await loadMorePage({ announce: false });
@@ -990,15 +996,18 @@
       const cachedAnswer = readAnswerCache(prompt, images);
       if (cachedAnswer) {
         setPending(pending, cachedAnswer, true);
+        activeAgentMessage = null;
         return;
       }
       const answer = await requestAI(prompt, images);
       if (serial !== requestSerial) return;
       writeAnswerCache(prompt, answer, images);
       setPending(pending, answer);
+      activeAgentMessage = null;
     } catch (error) {
       if (serial !== requestSerial) return;
       setPending(pending, `${error.message}\n\n请检查设置后重试。`);
+      activeAgentMessage = null;
     } finally {
       if (serial === requestSerial) ui.send.disabled = false;
     }
@@ -1092,7 +1101,7 @@
       <aside class="guide-panel" hidden aria-label="页面导览" role="dialog" aria-modal="true">
         <div class="guide-window">
           <header class="guide-header">
-            <div class="guide-header-copy"><h1>页面导览</h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
+            <div class="guide-header-copy"><h1>页面导览 <span class="guide-version">v1.21.0 · 2026-12-19 19:35</span></h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
             <button class="guide-close" type="button" aria-label="关闭">×</button>
           </header>
           <div class="guide-body">
