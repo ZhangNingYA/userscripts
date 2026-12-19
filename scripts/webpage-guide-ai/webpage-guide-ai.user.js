@@ -2,8 +2,8 @@
 // @name         网页助手 AI
 // @name:en      Webpage Guide AI
 // @namespace    https://scripts.fulafu.com/
-// @version      1.12.0
-// @lastUpdated  2026-12-19 15:05
+// @version      1.13.0
+// @lastUpdated  2026-12-19 15:10
 // @description  看懂网页结构、网站内容、选中文本和控件作用，并获得下一步建议；支持回答缓存和持久化接口设置。
 // @description:en Map webpage structure, explain site content, selected text, and controls, then suggest practical next steps with answer caching and persistent AI settings.
 // @author       ZhangNingYA
@@ -25,8 +25,8 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '1.12.0';
-  const SCRIPT_RELEASED_AT = '2026-12-19 15:05:00 UTC+8';
+  const SCRIPT_VERSION = '1.13.0';
+  const SCRIPT_RELEASED_AT = '2026-12-19 15:10:00 UTC+8';
   const ROOT_ID = 'webpage-guide-ai-root';
   const STORAGE_KEY = 'webpage-guide-ai-config-v1';
   const MAX_PAGE_TEXT = 10000;
@@ -40,7 +40,7 @@
   const ANSWER_CACHE_TTL_MS = 30 * 60 * 1000;
   const ANSWER_CACHE_LIMIT = 12;
   const LAYOUT_KEY = 'webpage-guide-ai-layout-v1';
-  const PAGE_LOAD_MAX_STEPS = 12;
+  const PAGE_LOAD_MAX_STEPS = 5;
   const PAGE_LOAD_WAIT_MS = 650;
   const DEFAULT_CONFIG = {
     endpoint: 'https://api.openai.com/v1/responses',
@@ -52,6 +52,7 @@
     '你只能根据用户提供的网页上下文和明确的常识回答。无法确认时要说明不确定，并告诉用户如何核实。',
     '请使用简体中文回答，保留必要的英文按钮名、专有名词和代码。',
     '回答可以使用标准 Markdown。需要分层说明时使用标题、列表、引用、表格或代码块，让内容容易扫读。',
+    '如果请求中附带图片，请结合图片画面和网页文字回答，并说明无法从图片确认的部分。',
     '回答要直接面向用户的下一步行动，不要编造网页不存在的功能，也不要假装已经点击或执行了操作。',
     '涉及账号、付款、授权、删除、发布或提交时，说明可能的影响，并建议用户确认后再操作。'
   ].join('\n');
@@ -296,13 +297,17 @@
     return (hash >>> 0).toString(36);
   }
 
-  function readAnswerCache(prompt) {
+  function getAnswerCacheKey(prompt, images = []) {
+    return hashText(`${config.endpoint}\n${config.model}\n${prompt}\n${images.map((image) => image.url).join('\n')}`);
+  }
+
+  function readAnswerCache(prompt, images = []) {
     try {
       const stored = sessionStorage.getItem(ANSWER_CACHE_KEY);
       const entries = stored ? JSON.parse(stored) : [];
       const now = Date.now();
       const valid = Array.isArray(entries) ? entries.filter((entry) => now - entry.createdAt <= ANSWER_CACHE_TTL_MS) : [];
-      const key = hashText(`${config.endpoint}\n${config.model}\n${prompt}`);
+      const key = getAnswerCacheKey(prompt, images);
       const match = valid.find((entry) => entry.key === key);
       if (valid.length !== entries.length) sessionStorage.setItem(ANSWER_CACHE_KEY, JSON.stringify(valid));
       return match?.answer || '';
@@ -311,11 +316,11 @@
     }
   }
 
-  function writeAnswerCache(prompt, answer) {
+  function writeAnswerCache(prompt, answer, images = []) {
     try {
       const stored = sessionStorage.getItem(ANSWER_CACHE_KEY);
       const entries = stored ? JSON.parse(stored) : [];
-      const key = hashText(`${config.endpoint}\n${config.model}\n${prompt}`);
+      const key = getAnswerCacheKey(prompt, images);
       const next = (Array.isArray(entries) ? entries : [])
         .filter((entry) => entry.key !== key && Date.now() - entry.createdAt <= ANSWER_CACHE_TTL_MS)
         .concat({ key, answer, createdAt: Date.now() })
@@ -479,13 +484,7 @@
   }
 
   function getMediaContext() {
-    const images = [...document.images]
-      .map((image) => {
-        const label = cleanInline(image.alt || image.title || image.closest('figure')?.querySelector('figcaption')?.textContent, 220);
-        return label ? `图片：${label}` : '';
-      })
-      .filter(Boolean)
-      .slice(0, 20);
+    const images = getPageImages().map((image) => `图片：${image.label || '无说明'}\n地址：${image.url}`);
     const videos = [...document.querySelectorAll('video, audio')]
       .map((media) => {
         const label = cleanInline(media.getAttribute('aria-label') || media.title || media.closest('figure')?.querySelector('figcaption')?.textContent, 220);
@@ -494,6 +493,18 @@
       })
       .slice(0, 10);
     return [...images, ...videos].join('\n') || '无可读取的图片 alt、图注、音视频说明或字幕信息';
+  }
+
+  function getPageImages() {
+    return [...document.images]
+      .map((image) => ({
+        url: image.currentSrc || image.src || '',
+        label: cleanInline(image.alt || image.title || image.closest('figure')?.querySelector('figcaption')?.textContent, 220),
+        width: image.naturalWidth || image.width || 0,
+        height: image.naturalHeight || image.height || 0
+      }))
+      .filter((image) => /^https?:\/\//i.test(image.url) && (image.width >= 80 || image.height >= 80))
+      .slice(0, 6);
   }
 
   function getStructuralContext() {
@@ -849,7 +860,7 @@
     }
   }
 
-  function requestAI(prompt) {
+  function requestAI(prompt, images = []) {
     const endpoint = config.endpoint.trim();
     const model = config.model.trim();
     if (!endpoint || !model) return Promise.reject(new Error('请先在设置中填写接口地址和模型名称。'));
@@ -858,31 +869,33 @@
     if (sessionApiKey.trim()) headers.Authorization = `Bearer ${sessionApiKey.trim()}`;
     const isChatCompletions = /\/chat\/completions(?:\?|$)/i.test(endpoint);
     const body = isChatCompletions
-      ? { model, messages: [{ role: 'system', content: SYSTEM_PROMPT }, { role: 'user', content: prompt }] }
-      : { model, input: [{ role: 'system', content: [{ type: 'input_text', text: SYSTEM_PROMPT }] }, { role: 'user', content: [{ type: 'input_text', text: prompt }] }] };
+      ? { model, messages: [{ role: 'system', content: SYSTEM_PROMPT }, { role: 'user', content: [{ type: 'text', text: prompt }, ...images.map((image) => ({ type: 'image_url', image_url: { url: image.url } }))] }] }
+      : { model, input: [{ role: 'system', content: [{ type: 'input_text', text: SYSTEM_PROMPT }] }, { role: 'user', content: [{ type: 'input_text', text: prompt }, ...images.map((image) => ({ type: 'input_image', image_url: image.url }))] }] };
     if (typeof GM_xmlhttpRequest === 'function') return requestWithGM(endpoint, headers, body);
     return requestWithFetch(endpoint, headers, body);
   }
 
   async function runAction(mode, question = '') {
+    openPanel();
+    ui.send.disabled = true;
+    if (!['selection', 'element'].includes(mode)) await loadMorePage({ announce: false });
+    const images = getPageImages();
     const prompt = createPrompt(mode, question);
     const labels = { structure: '页面结构', selection: '选中文本', site: '网站详情', advice: '下一步建议', element: '最近点击' };
     const label = labels[mode] || question;
-    openPanel();
-    ui.send.disabled = true;
     appendMessage('user', label);
     const pending = appendMessage('assistant', '', true);
     const serial = ++requestSerial;
-    const cachedAnswer = readAnswerCache(prompt);
+    const cachedAnswer = readAnswerCache(prompt, images);
     if (cachedAnswer) {
       setPending(pending, cachedAnswer, true);
       ui.send.disabled = false;
       return;
     }
     try {
-      const answer = await requestAI(prompt);
+      const answer = await requestAI(prompt, images);
       if (serial !== requestSerial) return;
-      writeAnswerCache(prompt, answer);
+      writeAnswerCache(prompt, answer, images);
       setPending(pending, answer);
     } catch (error) {
       if (serial !== requestSerial) return;
@@ -903,12 +916,14 @@
     return new Promise((resolve) => setTimeout(resolve, PAGE_LOAD_WAIT_MS));
   }
 
-  async function loadMorePage() {
-    if (pageLoadActive) return;
+  async function loadMorePage({ announce = true } = {}) {
+    if (pageLoadActive) return false;
     pageLoadActive = true;
     ui.loadMore.disabled = true;
-    ui.loadMore.textContent = '读取中…';
-    openPanel();
+    if (announce) {
+      ui.loadMore.textContent = '读取中…';
+      openPanel();
+    }
     const scroller = getPageScroller();
     const isDocumentScroller = scroller === document.scrollingElement || scroller === document.documentElement;
     const originalTop = isDocumentScroller ? window.scrollY : scroller.scrollTop;
@@ -931,9 +946,11 @@
         scroller.scrollLeft = originalLeft;
         scroller.scrollTop = originalTop;
       }
-      appendMessage('assistant', `已读取 ${steps} 次滚动内容，可以继续分析。`);
+      if (announce) appendMessage('assistant', `已读取 ${steps} 次滚动内容，可以继续分析。`);
+      return true;
     } catch (_) {
-      appendMessage('assistant', '读取更多内容失败。');
+      if (announce) appendMessage('assistant', '读取更多内容失败。');
+      return false;
     } finally {
       pageLoadActive = false;
       ui.loadMore.disabled = false;
