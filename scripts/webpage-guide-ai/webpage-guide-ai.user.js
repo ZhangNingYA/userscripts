@@ -2,8 +2,8 @@
 // @name         网页助手 AI
 // @name:en      Webpage Guide AI
 // @namespace    https://scripts.fulafu.com/
-// @version      1.3.0
-// @lastUpdated  2026-12-18 22:22
+// @version      1.4.0
+// @lastUpdated  2026-12-19 14:02
 // @description  看懂网页结构、网站内容、选中文本和控件作用，并获得下一步建议；支持回答缓存和持久化接口设置。
 // @description:en Map webpage structure, explain site content, selected text, and controls, then suggest practical next steps with answer caching and persistent AI settings.
 // @author       ZhangNingYA
@@ -25,8 +25,8 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '1.3.0';
-  const SCRIPT_RELEASED_AT = '2026-12-18 22:22:00 UTC+8';
+  const SCRIPT_VERSION = '1.4.0';
+  const SCRIPT_RELEASED_AT = '2026-12-19 14:02:20 UTC+8';
   const ROOT_ID = 'webpage-guide-ai-root';
   const STORAGE_KEY = 'webpage-guide-ai-config-v1';
   const MAX_PAGE_TEXT = 10000;
@@ -48,6 +48,7 @@
     '你是一个谨慎、清楚、实用的网页助手。',
     '你只能根据用户提供的网页上下文和明确的常识回答。无法确认时要说明不确定，并告诉用户如何核实。',
     '请使用简体中文回答，保留必要的英文按钮名、专有名词和代码。',
+    '回答可以使用标准 Markdown。需要分层说明时使用标题、列表、引用、表格或代码块，让内容容易扫读。',
     '回答要直接面向用户的下一步行动，不要编造网页不存在的功能，也不要假装已经点击或执行了操作。',
     '涉及账号、付款、授权、删除、发布或提交时，说明可能的影响，并建议用户确认后再操作。'
   ].join('\n');
@@ -60,20 +61,20 @@
     .guide-trigger {
       position: fixed; right: 20px; bottom: 20px; z-index: 1;
       width: 48px; height: 48px; display: grid; place-items: center;
-      color: #fff; background: #1d6b57; border: 0; border-radius: 50%;
-      box-shadow: 0 9px 24px rgba(23, 52, 42, .24); cursor: pointer;
+      color: #fff; background: #2563eb; border: 0; border-radius: 50%;
+      box-shadow: 0 9px 24px rgba(30, 64, 175, .24); cursor: pointer;
       font: 700 20px/1 ui-sans-serif, system-ui, sans-serif;
       transition: transform .18s ease, background-color .18s ease;
     }
-    .guide-trigger:hover { background: #155443; transform: translateY(-2px); }
+    .guide-trigger:hover { background: #1d4ed8; transform: translateY(-2px); }
     .guide-trigger:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visible {
-      outline: 3px solid rgba(45, 133, 107, .35); outline-offset: 2px;
+      outline: 3px solid rgba(37, 99, 235, .35); outline-offset: 2px;
     }
     .guide-panel {
       position: fixed; inset: 0; z-index: 2;
       display: grid; place-items: center;
       padding: 28px;
-      background: rgba(18, 42, 32, .34);
+      background: rgba(15, 23, 42, .42);
       backdrop-filter: blur(7px);
       font: 14px/1.55 ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK SC", sans-serif;
     }
@@ -81,67 +82,85 @@
     .guide-window {
       width: min(860px, 100%); height: min(780px, calc(100vh - 56px));
       display: flex; flex-direction: column; overflow: hidden;
-      color: #1d3028; background: #f7faf8;
-      border: 1px solid #cfddd6; border-radius: 24px;
-      box-shadow: 0 28px 80px rgba(13, 43, 31, .27);
+      color: #172b4d; background: #ffffff;
+      border: 1px solid #d7e0ea; border-radius: 24px;
+      box-shadow: 0 28px 80px rgba(15, 23, 42, .27);
     }
     .guide-header {
       display: flex; align-items: center; justify-content: space-between; gap: 22px;
-      padding: 22px 26px 20px; background: #f7fbf8; border-bottom: 1px solid #d9e7df;
+      padding: 22px 26px 20px; background: #f8fafc; border-bottom: 1px solid #d9e2ec;
     }
     .guide-header-copy { min-width: 0; }
-    .guide-header h1 { margin: 0; color: #163d2f; font-size: 22px; line-height: 1.15; letter-spacing: -.03em; }
-    .guide-location { margin: 7px 0 0; color: #668077; font-size: 12px; }
-    .guide-host { max-width: 360px; color: #315f4e; font-weight: 750; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; white-space: nowrap; }
+    .guide-header h1 { margin: 0; color: #102a43; font-size: 22px; line-height: 1.15; letter-spacing: -.03em; }
+    .guide-location { margin: 7px 0 0; color: #627d98; font-size: 12px; }
+    .guide-host { max-width: 360px; color: #1e40af; font-weight: 750; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; white-space: nowrap; }
     .guide-header-tools { display: flex; align-items: center; gap: 8px; }
-    .guide-settings-open { min-height: 36px; padding: 0 11px; color: #45655a; background: #eef6f1; border: 1px solid #d6e6dd; border-radius: 9px; cursor: pointer; font-size: 11px; font-weight: 800; }
-    .guide-settings-open:hover { color: #153d30; background: #e1f0e7; }
-    .guide-close { width: 38px; height: 38px; flex: 0 0 38px; color: #567068; background: #eef6f1; border: 1px solid #d6e6dd; border-radius: 10px; cursor: pointer; font-size: 23px; line-height: 1; }
-    .guide-close:hover { color: #153d30; background: #e1f0e7; }
+    .guide-settings-open { min-height: 36px; padding: 0 11px; color: #486581; background: #f1f5f9; border: 1px solid #d9e2ec; border-radius: 9px; cursor: pointer; font-size: 11px; font-weight: 800; }
+    .guide-settings-open:hover { color: #102a43; background: #e0ecff; }
+    .guide-close { width: 38px; height: 38px; flex: 0 0 38px; color: #486581; background: #f1f5f9; border: 1px solid #d9e2ec; border-radius: 10px; cursor: pointer; font-size: 23px; line-height: 1; }
+    .guide-close:hover { color: #102a43; background: #e0ecff; }
     .guide-body { min-height: 0; flex: 1; overflow-y: auto; padding: 24px 26px; }
     .guide-main, .guide-settings { width: min(760px, 100%); margin: 0 auto; }
     .guide-notice { margin-bottom: 16px; padding: 12px 14px; color: #785122; background: #fff5dd; border: 1px solid #eed9a7; border-radius: 12px; font-size: 12px; }
     .guide-notice strong { display: block; margin-bottom: 3px; color: #684112; }
     .guide-context { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 18px; }
-    .guide-context-card { min-width: 0; padding: 14px; background: #fff; border: 1px solid #dce8e2; border-radius: 13px; }
-    .guide-context-title { margin: 0 0 8px; color: #698078; font-size: 10px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; }
-    .guide-context-row { display: flex; align-items: flex-start; gap: 8px; min-height: 35px; color: #4d655b; font-size: 12px; }
+    .guide-context-card { min-width: 0; padding: 14px; background: #fff; border: 1px solid #d9e2ec; border-radius: 13px; }
+    .guide-context-title { margin: 0 0 8px; color: #627d98; font-size: 10px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; }
+    .guide-context-row { display: flex; align-items: flex-start; gap: 8px; min-height: 35px; color: #486581; font-size: 12px; }
     .guide-context-row span { min-width: 0; display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-    .guide-context-action { min-height: 34px; margin-top: 9px; padding: 0 10px; color: #1e644d; background: #eef7f1; border: 1px solid #cce2d5; border-radius: 8px; cursor: pointer; font-size: 11px; font-weight: 800; }
-    .guide-context-action:hover { background: #e1f0e7; }
+    .guide-context-action { min-height: 34px; margin-top: 9px; padding: 0 10px; color: #2563eb; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; cursor: pointer; font-size: 11px; font-weight: 800; }
+    .guide-context-action:hover { background: #e0ecff; }
     .guide-actions { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 20px; }
-    .guide-action { min-height: 70px; padding: 12px; color: #1d5944; background: #eaf5ee; border: 1px solid #cce2d5; border-radius: 12px; cursor: pointer; font-size: 12px; font-weight: 800; text-align: left; transition: transform .16s ease, background-color .16s ease, border-color .16s ease; }
-    .guide-action::after { content: "→"; display: block; margin-top: 7px; color: #79a390; font-size: 13px; }
-    .guide-action:hover { background: #dff0e6; border-color: #a9ceb9; transform: translateY(-2px); }
+    .guide-action { min-height: 70px; padding: 12px; color: #1e40af; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 12px; cursor: pointer; font-size: 12px; font-weight: 800; text-align: left; transition: transform .16s ease, background-color .16s ease, border-color .16s ease; }
+    .guide-action::after { content: "→"; display: block; margin-top: 7px; color: #60a5fa; font-size: 13px; }
+    .guide-action:hover { background: #dbeafe; border-color: #93c5fd; transform: translateY(-2px); }
     .guide-messages { display: grid; gap: 12px; }
     .guide-message { padding: 13px 15px; border-radius: 13px; overflow-wrap: anywhere; }
-    .guide-message.user { color: #235440; background: #e3f1e9; }
-    .guide-message.assistant { color: #2e3e37; background: #fff; border: 1px solid #dce8e2; }
-    .guide-message.pending { color: #668077; }
-    .guide-message-label { display: block; margin-bottom: 5px; color: #6d857b; font-size: 10px; font-weight: 800; letter-spacing: .05em; text-transform: uppercase; }
+    .guide-message.user { color: #1e40af; background: #eff6ff; }
+    .guide-message.assistant { color: #172b4d; background: #fff; border: 1px solid #d9e2ec; }
+    .guide-message.pending { color: #627d98; }
+    .guide-message-label { display: block; margin-bottom: 5px; color: #627d98; font-size: 10px; font-weight: 800; letter-spacing: .05em; text-transform: uppercase; }
     .guide-message-body { font-size: 13px; line-height: 1.7; }
-    .guide-message-body h3, .guide-message-body h4 { margin: 9px 0 4px; color: #1d5542; font-size: 13px; }
-    .guide-message-body h3:first-child, .guide-message-body h4:first-child { margin-top: 0; }
-    .guide-message-body strong { color: #1e624b; }
-    .guide-message-body code { padding: 1px 4px; color: #24513f; background: #eef5f0; border-radius: 4px; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
-    .guide-empty { padding: 24px 10px; color: #71857d; font-size: 13px; text-align: center; }
-    .guide-footer { padding: 18px 26px 20px; background: #eef6f1; border-top: 1px solid #d5e4dd; }
+    .guide-message-body p { margin: 0 0 10px; }
+    .guide-message-body p:last-child { margin-bottom: 0; }
+    .guide-message-body h1, .guide-message-body h2, .guide-message-body h3, .guide-message-body h4 { margin: 14px 0 6px; color: #1d4ed8; line-height: 1.35; }
+    .guide-message-body h1 { font-size: 20px; }
+    .guide-message-body h2 { font-size: 17px; }
+    .guide-message-body h3 { font-size: 15px; }
+    .guide-message-body h4 { font-size: 13px; }
+    .guide-message-body h1:first-child, .guide-message-body h2:first-child, .guide-message-body h3:first-child, .guide-message-body h4:first-child { margin-top: 0; }
+    .guide-message-body strong { color: #1e40af; }
+    .guide-message-body em { color: #334e68; }
+    .guide-message-body del { color: #829ab1; }
+    .guide-message-body a { color: #2563eb; text-decoration: underline; text-decoration-color: #bfdbfe; text-underline-offset: 2px; }
+    .guide-message-body ul, .guide-message-body ol { margin: 7px 0 12px; padding-left: 23px; }
+    .guide-message-body li { margin: 4px 0; padding-left: 3px; }
+    .guide-message-body blockquote { margin: 10px 0; padding: 8px 13px; color: #486581; background: #f0f6ff; border-left: 3px solid #60a5fa; border-radius: 0 8px 8px 0; }
+    .guide-message-body hr { margin: 16px 0; border: 0; border-top: 1px solid #d9e2ec; }
+    .guide-message-body code { padding: 2px 5px; color: #1e3a8a; background: #eff6ff; border: 1px solid #dbeafe; border-radius: 4px; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .guide-message-body pre { margin: 11px 0; padding: 13px 14px; overflow-x: auto; color: #dbeafe; background: #0f172a; border-radius: 9px; font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .guide-message-body pre code { padding: 0; color: inherit; background: transparent; border: 0; font: inherit; }
+    .guide-message-body table { width: 100%; margin: 11px 0; border-collapse: collapse; font-size: 12px; }
+    .guide-message-body th, .guide-message-body td { padding: 7px 9px; border: 1px solid #d9e2ec; text-align: left; vertical-align: top; }
+    .guide-message-body th { color: #1e3a8a; background: #eff6ff; font-weight: 800; }
+    .guide-empty { padding: 24px 10px; color: #829ab1; font-size: 13px; text-align: center; }
+    .guide-footer { padding: 18px 26px 20px; background: #f1f5f9; border-top: 1px solid #d9e2ec; }
     .guide-form { width: min(760px, 100%); display: flex; align-items: flex-end; gap: 10px; margin: 0 auto; }
-    .guide-input { min-height: 46px; flex: 1; resize: vertical; padding: 11px 12px; color: #24372f; background: #fff; border: 1px solid #cbded4; border-radius: 10px; outline: 0; font-size: 13px; }
-    .guide-send { min-width: 74px; min-height: 46px; padding: 0 14px; color: #fff; background: #1d6b57; border: 1px solid #1d6b57; border-radius: 10px; cursor: pointer; font-size: 12px; font-weight: 800; }
-    .guide-send:hover { background: #155443; }
+    .guide-input { min-height: 46px; flex: 1; resize: vertical; padding: 11px 12px; color: #172b4d; background: #fff; border: 1px solid #c5d4e6; border-radius: 10px; outline: 0; font-size: 13px; }
+    .guide-send { min-width: 74px; min-height: 46px; padding: 0 14px; color: #fff; background: #2563eb; border: 1px solid #2563eb; border-radius: 10px; cursor: pointer; font-size: 12px; font-weight: 800; }
+    .guide-send:hover { background: #1d4ed8; }
     .guide-send:disabled { opacity: .55; cursor: wait; }
-    .guide-footer-note { width: min(760px, 100%); margin: 7px auto 0; color: #71857d; font-size: 10px; }
+    .guide-footer-note { width: min(760px, 100%); margin: 7px auto 0; color: #829ab1; font-size: 10px; }
     .guide-settings { display: grid; gap: 13px; }
-    .guide-settings h2 { margin: 0; color: #1d5542; font-size: 18px; }
-    .guide-settings p { margin: -6px 0 0; color: #6b8178; font-size: 12px; }
+    .guide-settings h2 { margin: 0; color: #1e3a8a; font-size: 18px; }
+    .guide-settings p { margin: -6px 0 0; color: #627d98; font-size: 12px; }
     .guide-field { display: grid; gap: 5px; }
-    .guide-field label { color: #45655a; font-size: 11px; font-weight: 800; }
-    .guide-field input { width: 100%; min-height: 42px; padding: 9px 10px; color: #24372f; background: #fff; border: 1px solid #cbded4; border-radius: 8px; outline: 0; font-size: 12px; }
+    .guide-field label { color: #486581; font-size: 11px; font-weight: 800; }
+    .guide-field input { width: 100%; min-height: 42px; padding: 9px 10px; color: #172b4d; background: #fff; border: 1px solid #c5d4e6; border-radius: 8px; outline: 0; font-size: 12px; }
     .guide-settings-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
     .guide-settings-actions button { min-height: 42px; padding: 0 14px; border-radius: 8px; cursor: pointer; font-size: 12px; font-weight: 800; }
-    .guide-save { color: #fff; background: #1d6b57; border: 1px solid #1d6b57; }
-    .guide-cancel { color: #45655a; background: #fff; border: 1px solid #cbded4; }
+    .guide-save { color: #fff; background: #2563eb; border: 1px solid #2563eb; }
+    .guide-cancel { color: #486581; background: #fff; border: 1px solid #c5d4e6; }
     @media (max-width: 680px) {
       .guide-panel { padding: 10px; }
       .guide-window { height: calc(100vh - 20px); border-radius: 18px; }
@@ -276,12 +295,114 @@
     return cleanText(value, limit).replace(/[\r\n]+/g, ' ');
   }
 
-  function formatAnswer(value) {
-    let html = escapeHtml(value).replace(/^####\s+(.+)$/gm, '<h4>$1</h4>');
-    html = html.replace(/^###\s+(.+)$/gm, '<h3>$1</h3>');
+  function renderInlineMarkdown(value) {
+    let html = escapeHtml(value);
+    html = html.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+    html = html.replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/gi, '<a href="$2" target="_blank" rel="noopener noreferrer">图片：$1</a>');
+    html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/gi, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
     html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-    html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
-    return html.replace(/\n/g, '<br>');
+    html = html.replace(/__(.+?)__/g, '<strong>$1</strong>');
+    html = html.replace(/~~(.+?)~~/g, '<del>$1</del>');
+    html = html.replace(/(^|[^*])\*([^*\n]+)\*([^*]|$)/g, '$1<em>$2</em>$3');
+    html = html.replace(/(^|[^_])_([^_\n]+)_([^_]|$)/g, '$1<em>$2</em>$3');
+    return html;
+  }
+
+  function splitTableRow(line) {
+    return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((cell) => cell.trim());
+  }
+
+  function isTableDivider(line) {
+    return /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(line);
+  }
+
+  function renderMarkdown(value) {
+    const lines = String(value ?? '').replace(/\r/g, '').split('\n');
+    const output = [];
+    let paragraph = [];
+    const flushParagraph = () => {
+      if (!paragraph.length) return;
+      output.push(`<p>${paragraph.map((line) => renderInlineMarkdown(line)).join('<br>')}</p>`);
+      paragraph = [];
+    };
+
+    for (let index = 0; index < lines.length; index += 1) {
+      const line = lines[index];
+      if (/^\s*```/.test(line)) {
+        flushParagraph();
+        const language = line.replace(/^\s*```/, '').trim().replace(/[^\w-]/g, '');
+        const codeLines = [];
+        index += 1;
+        while (index < lines.length && !/^\s*```/.test(lines[index])) {
+          codeLines.push(lines[index]);
+          index += 1;
+        }
+        const className = language ? ` class="language-${escapeHtml(language)}"` : '';
+        output.push(`<pre><code${className}>${escapeHtml(codeLines.join('\n'))}</code></pre>`);
+        continue;
+      }
+      if (!line.trim()) {
+        flushParagraph();
+        continue;
+      }
+      const heading = line.match(/^\s*(#{1,4})\s+(.+?)\s*#*\s*$/);
+      if (heading) {
+        flushParagraph();
+        const level = Math.min(4, heading[1].length);
+        output.push(`<h${level}>${renderInlineMarkdown(heading[2])}</h${level}>`);
+        continue;
+      }
+      if (/^\s*(?:\*\s*){3,}$/.test(line) || /^\s*(?:-\s*){3,}$/.test(line) || /^\s*(?:_\s*){3,}$/.test(line)) {
+        flushParagraph();
+        output.push('<hr>');
+        continue;
+      }
+      if (line.includes('|') && index + 1 < lines.length && isTableDivider(lines[index + 1])) {
+        flushParagraph();
+        const header = splitTableRow(line);
+        index += 2;
+        const rows = [];
+        while (index < lines.length && lines[index].includes('|') && lines[index].trim()) {
+          rows.push(splitTableRow(lines[index]));
+          index += 1;
+        }
+        index -= 1;
+        output.push(`<table><thead><tr>${header.map((cell) => `<th>${renderInlineMarkdown(cell)}</th>`).join('')}</tr></thead><tbody>${rows.map((row) => `<tr>${header.map((_, cellIndex) => `<td>${renderInlineMarkdown(row[cellIndex] || '')}</td>`).join('')}</tr>`).join('')}</tbody></table>`);
+        continue;
+      }
+      const listMatch = line.match(/^\s*([-+*]|\d+\.)\s+(.+)$/);
+      if (listMatch) {
+        flushParagraph();
+        const ordered = /\d+\./.test(listMatch[1]);
+        const tag = ordered ? 'ol' : 'ul';
+        const items = [listMatch[2]];
+        while (index + 1 < lines.length) {
+          const next = lines[index + 1].match(/^\s*([-+*]|\d+\.)\s+(.+)$/);
+          if (!next || /\d+\./.test(next[1]) !== ordered) break;
+          items.push(next[2]);
+          index += 1;
+        }
+        output.push(`<${tag}>${items.map((item) => `<li>${renderInlineMarkdown(item)}</li>`).join('')}</${tag}>`);
+        continue;
+      }
+      if (/^\s*>/.test(line)) {
+        flushParagraph();
+        const quote = [line.replace(/^\s*>\s?/, '')];
+        while (index + 1 < lines.length && /^\s*>/.test(lines[index + 1])) {
+          index += 1;
+          quote.push(lines[index].replace(/^\s*>\s?/, ''));
+        }
+        output.push(`<blockquote>${quote.map((item) => renderInlineMarkdown(item)).join('<br>')}</blockquote>`);
+        continue;
+      }
+      paragraph.push(line);
+    }
+    flushParagraph();
+    return output.join('');
+  }
+
+  function formatAnswer(value) {
+    return renderMarkdown(value);
   }
 
   function readSelectionText() {
