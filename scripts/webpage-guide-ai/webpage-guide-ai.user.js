@@ -2,7 +2,7 @@
 // @name         网页助手 AI
 // @name:en      Webpage Guide AI
 // @namespace    https://scripts.fulafu.com/
-// @version      1.25.0
+// @version      1.26.0
 // @lastUpdated  2026-12-19 19:40
 // @description  看懂网页结构、网站内容、选中文本和控件作用，并获得下一步建议；支持回答缓存和持久化接口设置。
 // @description:en Map webpage structure, explain site content, selected text, and controls, then suggest practical next steps with answer caching and persistent AI settings.
@@ -25,8 +25,8 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '1.25.0';
-  const SCRIPT_RELEASED_AT = '2026-12-19 19:40:00 UTC+8';
+  const SCRIPT_VERSION = '1.26.0';
+  const SCRIPT_RELEASED_AT = '2026-12-19 19:55:00 UTC+8';
   const ROOT_ID = 'webpage-guide-ai-root';
   const STORAGE_KEY = 'webpage-guide-ai-config-v1';
   const MAX_PAGE_TEXT = 10000;
@@ -55,7 +55,8 @@
     '回答可以使用标准 Markdown。需要分层说明时使用标题、列表、引用、表格或代码块，让内容容易扫读。',
     '如果请求中附带图片，请结合图片画面和网页文字回答，并说明无法从图片确认的部分。',
     '回答要直接面向用户的下一步行动，不要编造网页不存在的功能，也不要假装已经点击或执行了操作。',
-    '涉及账号、付款、授权、删除、发布或提交时，说明可能的影响，并建议用户确认后再操作。'
+    '涉及账号、付款、授权、删除、发布或提交时，说明可能的影响，并建议用户确认后再操作。',
+    '当用户提到按钮、链接、子页面、接口、访问、打开、获取、查看详情或页面中的某个入口时，必须优先调用工具。先调用 read_page 或 find_link 获取真实链接，再调用 fetch_logged_in_link 读取目标内容。不要只根据已有上下文猜测，也不要直接声称无法访问。'
   ].join('\n');
 
   const css = `
@@ -958,9 +959,9 @@
       const data = JSON.parse(response.text || '{}');
       if (response.status < 200 || response.status >= 300) throw new Error(data?.error?.message || `接口请求失败（HTTP ${response.status}）`);
       const calls = (data.output || []).filter((item) => item?.type === 'function_call' && item.call_id);
-      if (!calls.length) { showAgentProgress('正在流式生成答案…'); try { return await requestResponsesStream(endpoint, headers, { ...body, input }); } catch (error) { return extractResponseText(data) || `流式输出失败：${error.message}`; } }
+      if (!calls.length) { showAgentProgress(step === 0 ? '模型未调用工具，正在直接回答…' : '工具调用完成，正在流式生成答案…'); try { return await requestResponsesStream(endpoint, headers, { ...body, input }); } catch (error) { return extractResponseText(data) || `流式输出失败：${error.message}`; } }
       input = [...input, ...(data.output || [])];
-      for (const call of calls) { const signature = `${call.name}:${call.arguments || ''}`; if (seenCalls.has(signature)) { input.push({ type: 'function_call_output', call_id: call.call_id, output: '已检测到重复调用，请使用已有结果继续回答。' }); continue; } seenCalls.add(signature); showAgentProgress(`调用工具：${call.name}`); let result; try { result = await executeAgentTool(call.name, JSON.parse(call.arguments || '{}')); } catch (error) { result = `工具执行失败：${error.message}`; } input.push({ type: 'function_call_output', call_id: call.call_id, output: String(result).slice(0, MAX_CONTEXT) }); }
+      for (const call of calls) { const signature = `${call.name}:${call.arguments || ''}`; if (seenCalls.has(signature)) { input.push({ type: 'function_call_output', call_id: call.call_id, output: '已检测到重复调用，请使用已有结果继续回答。' }); continue; } seenCalls.add(signature); showAgentProgress(`准备调用工具：${call.name}`); let result; try { result = await executeAgentTool(call.name, JSON.parse(call.arguments || '{}')); } catch (error) { result = `工具执行失败：${error.message}`; } input.push({ type: 'function_call_output', call_id: call.call_id, output: String(result).slice(0, MAX_CONTEXT) }); }
     }
     return '网页信息读取步骤已达到上限，请根据已有信息给出结论。';
   }
@@ -1125,7 +1126,7 @@
       <aside class="guide-panel" hidden aria-label="页面导览" role="dialog" aria-modal="true">
         <div class="guide-window">
           <header class="guide-header">
-            <div class="guide-header-copy"><h1>页面导览 <span class="guide-version">v1.25.0 · 2026-12-19 19:40</span></h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
+            <div class="guide-header-copy"><h1>页面导览 <span class="guide-version">v1.26.0 · 2026-12-19 19:55</span></h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
             <button class="guide-close" type="button" aria-label="关闭">×</button>
           </header>
           <div class="guide-body">
