@@ -2,8 +2,8 @@
 // @name         网页助手 AI
 // @name:en      Webpage Guide AI
 // @namespace    https://scripts.fulafu.com/
-// @version      1.43.0
-// @lastUpdated  2026-12-20 16:44
+// @version      1.44.0
+// @lastUpdated  2026-12-20 16:47
 // @description  看懂网页结构、网站内容、选中文本和控件作用，并获得下一步建议；支持回答缓存和持久化接口设置。
 // @description:en Map webpage structure, explain site content, selected text, and controls, then suggest practical next steps with answer caching and persistent AI settings.
 // @author       ZhangNingYA
@@ -25,8 +25,8 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '1.43.0';
-  const SCRIPT_RELEASED_AT = '2026-12-20 16:44:00 UTC+8';
+  const SCRIPT_VERSION = '1.44.0';
+  const SCRIPT_RELEASED_AT = '2026-12-20 16:47:00 UTC+8';
   const ROOT_ID = 'webpage-guide-ai-root';
   const STORAGE_KEY = 'webpage-guide-ai-config-v1';
   const MAX_PAGE_TEXT = 10000;
@@ -1287,22 +1287,30 @@
     }
     showAgentProgress(`任务规划 · 已选出 ${candidates.length} 篇候选帖子，开始读取正文和评论`, true);
     const evidence = [];
-    for (let index = 0; index < candidates.length; index += 1) {
-      if (signal.aborted) throw new Error('已取消本次任务。');
-      const candidate = candidates[index];
-      showAgentProgress(`第 0 步 · 读取帖子 ${index + 1}/${candidates.length} · ${candidate.title}`, true);
-      try {
-        const result = await executeAgentTool('fetch_logged_in_link', { url: candidate.url });
-        const text = String(result || '');
-        if (!text.startsWith('工具执行失败')) evidence.push(`【帖子 ${index + 1}】${candidate.title}\n链接：${candidate.url}\n热度：${candidate.likes}\n${text.slice(0, 4200)}`);
-        showAgentProgress(`帖子 ${index + 1}/${candidates.length} 返回 ${text.startsWith('工具执行失败') ? '失败' : '成功'}`, true);
-      } catch (error) {
-        showAgentProgress(`帖子 ${index + 1}/${candidates.length} 返回失败 · ${error.message}`, true);
+    let nextIndex = 0;
+    const readWorker = async () => {
+      while (true) {
+        const index = nextIndex;
+        nextIndex += 1;
+        if (index >= candidates.length) return;
+        if (signal.aborted) throw new Error('已取消本次任务。');
+        const candidate = candidates[index];
+        showAgentProgress(`规划 · 读取帖子 ${index + 1}/${candidates.length} · ${candidate.title}`, true);
+        try {
+          const result = await executeAgentTool('fetch_logged_in_link', { url: candidate.url });
+          const text = String(result || '');
+          if (!text.startsWith('工具执行失败')) evidence[index] = `【帖子 ${index + 1}】${candidate.title}\n链接：${candidate.url}\n热度：${candidate.likes}\n${text.slice(0, 4200)}`;
+          showAgentProgress(`帖子 ${index + 1}/${candidates.length} 返回 ${text.startsWith('工具执行失败') ? '失败' : '成功'}`, true);
+        } catch (error) {
+          showAgentProgress(`帖子 ${index + 1}/${candidates.length} 返回失败 · ${error.message}`, true);
+        }
       }
-    }
-    const packet = evidence.length >= plan.minPosts
-      ? `\n\n【脚本按任务计划预读取的正文和评论证据】\n已成功读取 ${evidence.length} 篇。\n${evidence.join('\n\n').slice(0, 20000)}\n\n请只依据这些证据总结，明确区分作者主张、评论反馈和无法确认的内容。`
-      : `\n\n【任务计划结果】只成功读取 ${evidence.length}/${plan.minPosts} 篇帖子正文和评论。请明确说明证据不足，不要根据标题编造观点。\n${evidence.join('\n\n').slice(0, 12000)}`;
+    };
+    await Promise.all(Array.from({ length: Math.min(3, candidates.length) }, () => readWorker()));
+    const collectedEvidence = evidence.filter(Boolean);
+    const packet = collectedEvidence.length >= plan.minPosts
+      ? `\n\n【脚本按任务计划预读取的正文和评论证据】\n已成功读取 ${collectedEvidence.length} 篇。\n${collectedEvidence.join('\n\n').slice(0, 20000)}\n\n请只依据这些证据总结，明确区分作者主张、评论反馈和无法确认的内容。`
+      : `\n\n【任务计划结果】只成功读取 ${collectedEvidence.length}/${plan.minPosts} 篇帖子正文和评论。请明确说明证据不足，不要根据标题编造观点。\n${collectedEvidence.join('\n\n').slice(0, 12000)}`;
     input.push({ role: 'user', content: [{ type: 'input_text', text: packet }] });
     return input;
   }
@@ -1313,7 +1321,6 @@
     try {
       let input = boundAgentInput(body.input);
       const plan = createAgentPlan(input);
-      if (plan.requiresResearch) showAgentProgress(`任务规划 · ${plan.goal}（至少读取 ${plan.minPosts} 篇正文和评论）`, true);
       input = await collectPlannedResearch(input, plan, controller.signal);
       const seenCalls = new Set();
       const toolResults = new Map();
@@ -1537,7 +1544,7 @@
       <aside class="guide-panel" hidden aria-label="页面导览" role="dialog" aria-modal="true">
         <div class="guide-window">
           <header class="guide-header">
-            <div class="guide-header-copy"><h1>页面导览 <span class="guide-version">v1.43.0 · 2026-12-20 16:44</span></h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
+            <div class="guide-header-copy"><h1>页面导览 <span class="guide-version">v1.44.0 · 2026-12-20 16:47</span></h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
             <button class="guide-close" type="button" aria-label="关闭">×</button>
           </header>
           <div class="guide-body">
