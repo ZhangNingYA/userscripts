@@ -2,8 +2,8 @@
 // @name         网页助手 AI
 // @name:en      Webpage Guide AI
 // @namespace    https://scripts.fulafu.com/
-// @version      1.40.0
-// @lastUpdated  2026-12-20 16:12
+// @version      1.41.0
+// @lastUpdated  2026-12-20 16:18
 // @description  看懂网页结构、网站内容、选中文本和控件作用，并获得下一步建议；支持回答缓存和持久化接口设置。
 // @description:en Map webpage structure, explain site content, selected text, and controls, then suggest practical next steps with answer caching and persistent AI settings.
 // @author       ZhangNingYA
@@ -25,8 +25,8 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '1.40.0';
-  const SCRIPT_RELEASED_AT = '2026-12-20 16:12:00 UTC+8';
+  const SCRIPT_VERSION = '1.41.0';
+  const SCRIPT_RELEASED_AT = '2026-12-20 16:18:00 UTC+8';
   const ROOT_ID = 'webpage-guide-ai-root';
   const STORAGE_KEY = 'webpage-guide-ai-config-v1';
   const MAX_PAGE_TEXT = 10000;
@@ -34,6 +34,8 @@
   const MAX_SELECTION = 5000;
   const MAX_ELEMENT_CONTEXT = 1600;
   const REQUEST_TIMEOUT_MS = 30000;
+  const API_RETRY_LIMIT = 2;
+  const API_RETRY_DELAYS_MS = [800, 1800];
   const LAST_CLICK_KEY = 'webpage-guide-ai-last-click-v1';
   const LAST_CLICK_TTL_MS = 10 * 60 * 1000;
   const ANSWER_CACHE_KEY = 'webpage-guide-ai-answer-cache-v1';
@@ -1148,8 +1150,49 @@
     });
   }
 
+  function waitForRetry(delay, signal) {
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) { reject(new Error('AI 请求已取消。')); return; }
+      let settled = false;
+      const cleanup = () => signal?.removeEventListener('abort', abort);
+      const finish = (callback, value) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        callback(value);
+      };
+      const timer = setTimeout(() => finish(resolve), delay);
+      const abort = () => {
+        clearTimeout(timer);
+        finish(reject, new Error('AI 请求已取消。'));
+      };
+      signal?.addEventListener('abort', abort, { once: true });
+    });
+  }
+
+  async function requestAgentPayloadWithRetry(endpoint, headers, body, signal) {
+    for (let attempt = 0; attempt <= API_RETRY_LIMIT; attempt += 1) {
+      const response = await requestAgentPayload(endpoint, headers, body, signal);
+      const retryable = [408, 429, 500, 502, 503, 504].includes(Number(response.status));
+      if (!retryable || attempt >= API_RETRY_LIMIT) return response;
+      const nextAttempt = attempt + 1;
+      showAgentProgress(`接口暂时不可用（HTTP ${response.status}），${API_RETRY_DELAYS_MS[attempt] / 1000} 秒后重试（${nextAttempt}/${API_RETRY_LIMIT}）`, true);
+      await waitForRetry(API_RETRY_DELAYS_MS[attempt], signal);
+    }
+    throw new Error('AI 接口重试失败。');
+  }
+
   async function requestResponsesStream(endpoint, headers, body, signal) {
-    const response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify({ ...body, stream: true }), signal });
+    let response;
+    for (let attempt = 0; attempt <= API_RETRY_LIMIT; attempt += 1) {
+      response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify({ ...body, stream: true }), signal });
+      const retryable = [408, 429, 500, 502, 503, 504].includes(Number(response.status));
+      if (!retryable || attempt >= API_RETRY_LIMIT) break;
+      const nextAttempt = attempt + 1;
+      showAgentProgress(`流式接口暂时不可用（HTTP ${response.status}），${API_RETRY_DELAYS_MS[attempt] / 1000} 秒后重试（${nextAttempt}/${API_RETRY_LIMIT}）`, true);
+      await response.text();
+      await waitForRetry(API_RETRY_DELAYS_MS[attempt], signal);
+    }
     if (!response.ok) throw new Error(formatApiFailure(response.status, await response.text()));
     if (!response.body) throw new Error('流式接口没有返回可读取的响应。');
     const reader = response.body.getReader();
@@ -1199,7 +1242,7 @@
         if (actionCancelRequested || controller.signal.aborted) throw new Error('已取消本次任务。');
         showAgentProgress(`第 ${step + 1} 步 · 等待模型决定下一步`);
         input = boundAgentInput(input);
-        const response = await requestAgentPayload(endpoint, headers, { ...body, input, tools: AGENT_TOOLS }, controller.signal);
+        const response = await requestAgentPayloadWithRetry(endpoint, headers, { ...body, input, tools: AGENT_TOOLS }, controller.signal);
         const rawResponse = String(response.text || '').trim();
         const data = parseJsonResponse(response.status, rawResponse, getResponseContentType(response.headers));
         if (data.error?.message) throw new Error(`AI 接口返回错误：${data.error.message}`);
@@ -1415,7 +1458,7 @@
       <aside class="guide-panel" hidden aria-label="页面导览" role="dialog" aria-modal="true">
         <div class="guide-window">
           <header class="guide-header">
-            <div class="guide-header-copy"><h1>页面导览 <span class="guide-version">v1.40.0 · 2026-12-20 16:12</span></h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
+            <div class="guide-header-copy"><h1>页面导览 <span class="guide-version">v1.41.0 · 2026-12-20 16:18</span></h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
             <button class="guide-close" type="button" aria-label="关闭">×</button>
           </header>
           <div class="guide-body">
