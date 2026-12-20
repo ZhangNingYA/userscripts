@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { copyFile, cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -92,9 +92,40 @@ function escapeHtml(value) {
   })[character]);
 }
 
-function compactDateTime(value) {
-  const match = String(value ?? '').match(/^(\d{2})(\d{2})-(\d{2})-(\d{2}) (\d{2}:\d{2})$/);
-  return match ? `${match[2]}/${match[3]}/${match[4]} ${match[5]}` : '';
+function formatBeijingDateTime(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hour12: false
+  }).formatToParts(date).reduce((result, part) => {
+    if (part.type !== 'literal') result[part.type] = part.value;
+    return result;
+  }, {});
+  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`;
+}
+
+function metadataDateTime(value) {
+  return /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(String(value ?? '')) ? String(value) : '';
+}
+
+function lastCommitDateTime(sourceFile, fallback) {
+  try {
+    const relativeFile = path.relative(root, sourceFile).replaceAll(path.sep, '/');
+    const commitDate = execFileSync('git', ['log', '-1', '--format=%cI', '--', relativeFile], { cwd: root, encoding: 'utf8' }).trim();
+    return formatBeijingDateTime(commitDate) || fallback;
+  } catch (_) {
+    return fallback;
+  }
+}
+
+function preparePublishedSource(source, metadata, updatedAt) {
+  const releaseAt = `${updatedAt}:00 UTC+8`;
+  let published = source.replace(/(\/\/\s+@lastUpdated\s+)\d{4}-\d{2}-\d{2} \d{2}:\d{2}/, `$1${updatedAt}`);
+  published = published.replace(/(SCRIPT_RELEASED_AT\s*=\s*')[^']+(')/, `$1${releaseAt}$2`);
+  const versionDate = new RegExp(`(v${metadata.version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*[·•]\\s*)\\d{4}-\\d{2}-\\d{2}\\s+\\d{2}:\\d{2}`, 'g');
+  return published.replace(versionDate, `$1${updatedAt}`);
 }
 
 function detailPage(script, index) {
@@ -158,17 +189,22 @@ for (const folder of folders) {
   const textFilename = filename.replace(/\.user\.js$/, '.txt');
   const sourceFile = path.join(sourceFolder, filename);
   execFileSync(process.execPath, ['--check', sourceFile], { stdio: 'inherit' });
-  const metadata = parseMetadata(await readFile(sourceFile, 'utf8'));
+  const source = await readFile(sourceFile, 'utf8');
+  const metadata = parseMetadata(source);
   if (!metadata.name || !metadata.version || !metadata.description || !metadata.updatedAt) throw new Error(`${filename} is missing required metadata`);
   if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(metadata.updatedAt)) {
     throw new Error(`${filename} has an invalid @lastUpdated; expected YYYY-MM-DD HH:mm`);
   }
-  const script = { slug: folder.name, filename, textFilename, ...metadata, updatedAtDisplay: compactDateTime(metadata.updatedAt) };
+  const updatedAt = lastCommitDateTime(sourceFile, metadataDateTime(metadata.updatedAt));
+  if (!updatedAt) throw new Error(`${filename} has no usable release timestamp`);
+  const publishedSource = preparePublishedSource(source, metadata, updatedAt);
+  const publishedMetadata = parseMetadata(publishedSource);
+  const script = { slug: folder.name, filename, textFilename, ...publishedMetadata, updatedAt, updatedAtDisplay: updatedAt };
   script.targets = targetsFromMatches(script.matches);
   const targetFolder = path.join(outputRoot, 'scripts', folder.name);
   await mkdir(targetFolder, { recursive: true });
-  await copyFile(sourceFile, path.join(targetFolder, filename));
-  await copyFile(sourceFile, path.join(targetFolder, textFilename));
+  await writeFile(path.join(targetFolder, filename), publishedSource);
+  await writeFile(path.join(targetFolder, textFilename), publishedSource);
   await writeFile(path.join(targetFolder, 'index.html'), detailPage(script, catalog.length));
   catalog.push(script);
 }

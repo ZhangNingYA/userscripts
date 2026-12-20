@@ -3,7 +3,7 @@
 // @name:en      Webpage Guide AI
 // @namespace    https://scripts.fulafu.com/
 // @version      1.37.0
-// @lastUpdated  2026-12-20 12:00
+// @lastUpdated  2026-12-20 15:43
 // @description  看懂网页结构、网站内容、选中文本和控件作用，并获得下一步建议；支持回答缓存和持久化接口设置。
 // @description:en Map webpage structure, explain site content, selected text, and controls, then suggest practical next steps with answer caching and persistent AI settings.
 // @author       ZhangNingYA
@@ -26,7 +26,7 @@
   'use strict';
 
   const SCRIPT_VERSION = '1.37.0';
-  const SCRIPT_RELEASED_AT = '2026-12-20 12:00:00 UTC+8';
+  const SCRIPT_RELEASED_AT = '2026-12-20 15:43:00 UTC+8';
   const ROOT_ID = 'webpage-guide-ai-root';
   const STORAGE_KEY = 'webpage-guide-ai-config-v1';
   const MAX_PAGE_TEXT = 10000;
@@ -1323,7 +1323,7 @@
       <aside class="guide-panel" hidden aria-label="页面导览" role="dialog" aria-modal="true">
         <div class="guide-window">
           <header class="guide-header">
-            <div class="guide-header-copy"><h1>页面导览 <span class="guide-version">v1.37.0 · 2026-12-20 12:00</span></h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
+            <div class="guide-header-copy"><h1>页面导览 <span class="guide-version">v1.37.0 · 2026-12-20 15:43</span></h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
             <button class="guide-close" type="button" aria-label="关闭">×</button>
           </header>
           <div class="guide-body">
