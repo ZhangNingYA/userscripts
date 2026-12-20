@@ -1504,7 +1504,8 @@
       const sourceImages = providedImages || (['selection', 'element'].includes(mode) ? [] : getPageImages());
       const images = await prepareImageInputs(sourceImages);
       const prompt = createPrompt(mode, question);
-      const liveResearch = createAgentPlan([{ role: 'user', content: prompt }]).requiresResearch;
+      const researchPlan = createAgentPlan([{ role: 'user', content: prompt }]);
+      const liveResearch = researchPlan.requiresResearch || researchPlan.currentOnly;
       const cachedAnswer = liveResearch ? '' : readAnswerCache(prompt, images);
       if (liveResearch) showAgentProgress('实时研究任务 · 已跳过旧回答缓存', true);
       if (cachedAnswer) {
