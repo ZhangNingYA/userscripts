@@ -2,8 +2,8 @@
 // @name         网页助手 AI
 // @name:en      Webpage Guide AI
 // @namespace    https://scripts.fulafu.com/
-// @version      1.37.0
-// @lastUpdated  2026-12-20 15:44
+// @version      1.38.0
+// @lastUpdated  2026-12-20 15:50
 // @description  看懂网页结构、网站内容、选中文本和控件作用，并获得下一步建议；支持回答缓存和持久化接口设置。
 // @description:en Map webpage structure, explain site content, selected text, and controls, then suggest practical next steps with answer caching and persistent AI settings.
 // @author       ZhangNingYA
@@ -25,8 +25,8 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '1.37.0';
-  const SCRIPT_RELEASED_AT = '2026-12-20 15:44:00 UTC+8';
+  const SCRIPT_VERSION = '1.38.0';
+  const SCRIPT_RELEASED_AT = '2026-12-20 15:50:00 UTC+8';
   const ROOT_ID = 'webpage-guide-ai-root';
   const STORAGE_KEY = 'webpage-guide-ai-config-v1';
   const MAX_PAGE_TEXT = 10000;
@@ -43,6 +43,8 @@
   const PAGE_LOAD_MAX_STEPS = 3;
   const PAGE_LOAD_WAIT_MS = 450;
   const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+  const MAX_DOM_SCAN_NODES = 10000;
+  const MAX_TEXT_NODES = 6000;
   const DEFAULT_CONFIG = {
     endpoint: 'https://api.openai.com/v1/responses',
     model: 'gpt-5.6'
@@ -509,7 +511,7 @@
   }
 
   function getPageImages() {
-    return [...document.images]
+    return collectElements(document, (element) => element.tagName === 'IMG', 6)
       .map((image) => ({
         url: image.currentSrc || image.src || '',
         label: cleanInline(image.alt || image.title || image.closest('figure')?.querySelector('figcaption')?.textContent, 220),
@@ -518,6 +520,41 @@
       }))
       .filter((image) => /^https?:\/\//i.test(image.url) && (image.width >= 80 || image.height >= 80))
       .slice(0, 6);
+  }
+
+  function collectElements(root, predicate, limit = Infinity) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+    const matches = [];
+    let scanned = 0;
+    let current = walker.currentNode;
+    while (current && scanned < MAX_DOM_SCAN_NODES && matches.length < limit) {
+      scanned += 1;
+      if (predicate(current)) matches.push(current);
+      current = walker.nextNode();
+    }
+    return matches;
+  }
+
+  function getBoundedText(root, limit) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode: (node) => node.parentElement?.closest('script, style, noscript, svg, nav, footer, aside, form, iframe, [aria-hidden="true"]')
+        ? NodeFilter.FILTER_REJECT
+        : NodeFilter.FILTER_ACCEPT
+    });
+    const chunks = [];
+    let total = 0;
+    let scanned = 0;
+    let current = walker.nextNode();
+    while (current && scanned < MAX_TEXT_NODES && total < limit) {
+      scanned += 1;
+      const text = current.nodeValue?.trim();
+      if (text) {
+        chunks.push(text);
+        total += text.length + 1;
+      }
+      current = walker.nextNode();
+    }
+    return cleanText(chunks.join('\n'), limit);
   }
 
   function blobToDataUrl(blob) {
@@ -579,7 +616,7 @@
   }
 
   function getVisibleControls() {
-    return [...document.querySelectorAll('button, [role="button"], input[type="submit"], input[type="button"], a')]
+    return collectElements(document, (element) => element.matches('button, [role="button"], input[type="submit"], input[type="button"], a'))
       .filter((element) => {
         if (!element.textContent?.trim() && !element.getAttribute('aria-label') && !element.getAttribute('title')) return false;
         const style = window.getComputedStyle(element);
@@ -608,15 +645,12 @@
     );
   }
 
-  function getVisibleLinks() { return [...document.querySelectorAll('a[href]')].filter((link) => link.getClientRects().length).slice(0, 80).map((link, index) => `${index + 1}. ${cleanInline(link.innerText || link.getAttribute('aria-label') || '', 120) || '无文字链接'} -> ${link.href}`).join('\n'); }
+  function getVisibleLinks() { return collectElements(document, (element) => element.matches('a[href]') && element.getClientRects().length, 80).map((link, index) => `${index + 1}. ${cleanInline(link.innerText || link.getAttribute('aria-label') || '', 120) || '无文字链接'} -> ${link.href}`).join('\n'); }
 
   function getPageContext() {
     const root = document.querySelector('main, [role="main"], article') || document.body;
-    const clone = root?.cloneNode(true);
-    clone?.querySelectorAll('script, style, noscript, svg, nav, footer, aside, form, iframe, [aria-hidden="true"]')
-      .forEach((element) => element.remove());
-    const bodyText = limitWithTail(cleanText(clone?.innerText || clone?.textContent || '', Number.MAX_SAFE_INTEGER), MAX_PAGE_TEXT);
-    const headings = [...document.querySelectorAll('h1, h2, h3')]
+    const bodyText = limitWithTail(getBoundedText(root || document.body, MAX_PAGE_TEXT), MAX_PAGE_TEXT);
+    const headings = collectElements(document, (element) => element.matches('h1, h2, h3'), 25)
       .map((element) => cleanInline(element.innerText || element.textContent, 180))
       .filter(Boolean)
       .slice(0, 25)
@@ -978,7 +1012,7 @@
   async function executeAgentTool(name, args = {}) {
     if (name === 'read_page') return getPageContext();
     if (name === 'search_current_site') return searchCurrentSite(args.query);
-    if (name === 'find_link') { const query = String(args.text || '').trim().toLowerCase(); const matches = [...document.querySelectorAll('a[href]')].filter((link) => link.getClientRects().length && `${link.innerText || ''} ${link.getAttribute('aria-label') || ''}`.toLowerCase().includes(query)).slice(0, 10); return matches.length ? matches.map((link) => `${cleanInline(link.innerText || link.getAttribute('aria-label') || '', 120)} -> ${link.href}`).join('\n') : '没有找到匹配的可见链接。'; }
+    if (name === 'find_link') { const query = String(args.text || '').trim().toLowerCase(); const matches = collectElements(document, (link) => link.matches('a[href]') && link.getClientRects().length && `${link.innerText || ''} ${link.getAttribute('aria-label') || ''}`.toLowerCase().includes(query), 10); return matches.length ? matches.map((link) => `${cleanInline(link.innerText || link.getAttribute('aria-label') || '', 120)} -> ${link.href}`).join('\n') : '没有找到匹配的可见链接。'; }
     if (name === 'read_selection') return getSelectionText() || '当前没有选中文本。';
     if (name === 'inspect_element') return lastClicked?.detail || '没有最近点击记录。';
     if (name === 'load_more_content') { await loadMorePage({ announce: false }); return getPageContext(); }
@@ -1210,7 +1244,6 @@
     pending.appendChild(activeAgentTrace);
     const serial = ++requestSerial;
     try {
-      if (!['selection', 'element', 'screenshot'].includes(mode)) await loadMorePage({ announce: false });
       const sourceImages = providedImages || (['selection', 'element'].includes(mode) ? [] : getPageImages());
       const images = await prepareImageInputs(sourceImages);
       const prompt = createPrompt(mode, question);
@@ -1323,7 +1356,7 @@
       <aside class="guide-panel" hidden aria-label="页面导览" role="dialog" aria-modal="true">
         <div class="guide-window">
           <header class="guide-header">
-            <div class="guide-header-copy"><h1>页面导览 <span class="guide-version">v1.37.0 · 2026-12-20 15:44</span></h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
+            <div class="guide-header-copy"><h1>页面导览 <span class="guide-version">v1.38.0 · 2026-12-20 15:50</span></h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
             <button class="guide-close" type="button" aria-label="关闭">×</button>
           </header>
           <div class="guide-body">
