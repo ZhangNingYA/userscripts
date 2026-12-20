@@ -2,8 +2,8 @@
 // @name         网页助手 AI
 // @name:en      Webpage Guide AI
 // @namespace    https://scripts.fulafu.com/
-// @version      1.45.0
-// @lastUpdated  2026-12-20 17:02
+// @version      1.46.0
+// @lastUpdated  2026-12-20 17:20
 // @description  看懂网页结构、网站内容、选中文本和控件作用，并获得下一步建议；支持回答缓存和持久化接口设置。
 // @description:en Map webpage structure, explain site content, selected text, and controls, then suggest practical next steps with answer caching and persistent AI settings.
 // @author       ZhangNingYA
@@ -25,8 +25,8 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '1.45.0';
-  const SCRIPT_RELEASED_AT = '2026-12-20 17:02:00 UTC+8';
+  const SCRIPT_VERSION = '1.46.0';
+  const SCRIPT_RELEASED_AT = '2026-12-20 17:20:00 UTC+8';
   const ROOT_ID = 'webpage-guide-ai-root';
   const STORAGE_KEY = 'webpage-guide-ai-config-v1';
   const MAX_PAGE_TEXT = 10000;
@@ -889,7 +889,9 @@
       return `请分析这张网页截图。说明页面布局、主要内容、重要按钮和用户下一步可能要做什么。看不清或无法确认的部分请明确说明。\n\n网页背景：\n${pageContext}`;
     }
     if (mode === 'question') {
-      return `用户针对当前网页提出了这个问题：\n${question}\n\n请结合网页信息回答，并在最后给出可执行的建议或方案。\n\n网页背景：\n${pageContext}\n\n当前选中文本：\n${getSelectionText() || '无'}\n\n最近点击的控件：\n${lastClicked?.detail || '无'}`;
+      const boardScope = /论坛|看板|这页|列表|最新|热门|热帖|趋势|排行|多个帖子/.test(question);
+      const clickedContext = boardScope ? '无（本次任务以论坛列表为范围，忽略最近点击）' : (lastClicked?.detail || '无');
+      return `用户针对当前网页提出了这个问题：\n${question}\n\n请结合网页信息回答，并在最后给出可执行的建议或方案。\n\n网页背景：\n${pageContext}\n\n当前选中文本：\n${getSelectionText() || '无'}\n\n最近点击的控件：\n${clickedContext}`;
     }
     return `请结合当前网页回答用户的问题，并给出可执行的下一步建议。\n\n网页背景：\n${pageContext}`;
   }
@@ -1241,17 +1243,35 @@
     }).join('\n');
   }
 
+  function extractExplicitQuestion(text) {
+    const source = String(text || '');
+    const match = source.match(/用户针对当前网页提出了这个问题：\s*([\s\S]*?)(?:\n\n请结合网页信息回答|\n\n网页背景：|$)/);
+    return (match ? match[1] : source).trim();
+  }
+
   function createAgentPlan(input) {
     const text = getAgentInputText(input);
-    const researchIntent = /热门|趋势|排行|热帖|多个帖子|帖子.*总结|总结.*帖子|评论.*观点|观点.*评论|讨论.*总结/.test(text);
-    if (!researchIntent) return { type: 'general', requiresResearch: false };
+    const question = extractExplicitQuestion(text);
+    const researchIntent = /热门|趋势|排行|热帖|论坛|看板|这页|列表|最新|多个帖子|帖子.*总结|总结.*帖子|评论.*观点|观点.*评论|讨论.*总结/.test(question);
+    if (!researchIntent) return { type: 'general', requiresResearch: false, question };
+    const boardScope = /论坛|看板|这页|列表|最新|热门|热帖|趋势|排行|多个帖子/.test(question);
+    const currentOnly = /这篇|点开的|当前文章|该帖|这则|选中的文章/.test(question) && !boardScope;
+    if (currentOnly) return {
+      type: 'post_research',
+      requiresResearch: false,
+      currentOnly: true,
+      question,
+      goal: '读取当前明确指定的文章和评论'
+    };
     return {
-      type: 'board_research',
+      type: boardScope ? 'board_research' : 'post_research',
       requiresResearch: true,
+      boardScope,
+      currentOnly,
       minPosts: 3,
       maxPosts: 5,
       requireComments: true,
-      goal: '读取热门帖子正文和评论后总结主题趋势与观点分歧'
+      goal: boardScope ? '扫描当前列表中的热门帖子，读取正文和评论后总结主题趋势与观点分歧' : '读取目标帖子的正文和评论后总结观点'
     };
   }
 
@@ -1269,13 +1289,25 @@
         url: new URL(link.href, location.href).href,
         likes: likesMatch ? Number(likesMatch[1]) : 0,
         pinned: /置顶|公告/.test(context),
+        freshness: (() => { const match = context.match(/(\d{1,2})\/(\d{1,2})/); return match ? Number(match[1]) * 31 + Number(match[2]) : 0; })(),
         context
       };
     }).filter((item) => item.title && item.url)
       .filter((item, index, list) => list.findIndex((candidate) => candidate.url === item.url) === index)
-      .sort((a, b) => Number(a.pinned) - Number(b.pinned) || b.likes - a.likes)
+      .filter((item) => !/原始页面|关于我们|联络资讯|登录|注册|首页/.test(item.title))
+      .sort((a, b) => Number(a.pinned) - Number(b.pinned) || b.likes - a.likes || b.freshness - a.freshness)
       .slice(0, limit);
     return candidates.filter((item) => item.title.length > 4);
+  }
+
+  function researchEvidenceMatches(result, candidate) {
+    const text = String(result || '');
+    if (!/^HTTP\s+2\d\d\b/im.test(text)) return false;
+    const normalized = text.replace(/\s+/g, '');
+    const title = String(candidate?.title || '').replace(/\s+/g, '');
+    if (!title) return true;
+    const probes = [title.slice(0, 12), title.slice(0, 8), title.slice(0, 6)].filter((probe) => probe.length >= 4);
+    return probes.some((probe) => normalized.includes(probe));
   }
 
   async function collectPlannedResearch(input, plan, signal) {
@@ -1286,6 +1318,7 @@
       showAgentProgress('任务规划 · 当前页面没有可读取的帖子链接', true);
       return input;
     }
+    plan.candidateUrls = new Set(candidates.map((candidate) => candidate.url));
     showAgentProgress(`任务规划 · 已选出 ${candidates.length} 篇候选帖子，开始读取正文和评论`, true);
     const evidence = [];
     let nextIndex = 0;
@@ -1300,8 +1333,12 @@
         try {
           const result = await executeAgentTool('fetch_logged_in_link', { url: candidate.url });
           const text = String(result || '');
-          if (!text.startsWith('工具执行失败')) evidence[index] = `【帖子 ${index + 1}】${candidate.title}\n链接：${candidate.url}\n热度：${candidate.likes}\n${text.slice(0, 4200)}`;
-          showAgentProgress(`帖子 ${index + 1}/${candidates.length} 返回 ${text.startsWith('工具执行失败') ? '失败' : '成功'}`, true);
+          if (!text.startsWith('工具执行失败') && researchEvidenceMatches(text, candidate)) {
+            evidence[index] = `【帖子 ${index + 1}】${candidate.title}\n链接：${candidate.url}\n热度：${candidate.likes}\n${text.slice(0, 4200)}`;
+            showAgentProgress(`帖子 ${index + 1}/${candidates.length} 返回成功`, true);
+          } else {
+            showAgentProgress(`帖子 ${index + 1}/${candidates.length} 返回失败 · 内容与目标文章不匹配`, true);
+          }
         } catch (error) {
           showAgentProgress(`帖子 ${index + 1}/${candidates.length} 返回失败 · ${error.message}`, true);
         }
@@ -1312,8 +1349,22 @@
     const packet = collectedEvidence.length >= plan.minPosts
       ? `\n\n【脚本按任务计划预读取的正文和评论证据】\n已成功读取 ${collectedEvidence.length} 篇。\n${collectedEvidence.join('\n\n').slice(0, 20000)}\n\n请只依据这些证据总结，明确区分作者主张、评论反馈和无法确认的内容。`
       : `\n\n【任务计划结果】只成功读取 ${collectedEvidence.length}/${plan.minPosts} 篇帖子正文和评论。请明确说明证据不足，不要根据标题编造观点。\n${collectedEvidence.join('\n\n').slice(0, 12000)}`;
-    input.push({ role: 'user', content: [{ type: 'input_text', text: packet }] });
+    input.push({ role: 'user', content: [{ type: 'input_text', text: `${packet}\n\n【执行范围】这是一次论坛列表研究任务。优先使用上面的预读取证据直接完成最终总结。不要读取当前点开的文章，也不要再次读取看板首页或关于我们页面。` }] });
     return input;
+  }
+
+  async function requestFinalAgentAnswer(endpoint, headers, body, input, signal) {
+    showAgentProgress('正在整理已读取内容并生成最终答案', true);
+    const finalBody = { ...body, input };
+    delete finalBody.tools;
+    const response = await requestAgentPayloadWithRetry(endpoint, headers, finalBody, signal);
+    const rawResponse = String(response.text || '').trim();
+    const data = parseJsonResponse(response.status, rawResponse, getResponseContentType(response.headers));
+    if (data.error?.message) throw new Error(`AI 接口返回错误：${data.error.message}`);
+    const answer = extractResponseText(data);
+    if (answer) return answer;
+    showAgentProgress('最终答案未一次性返回，改用流式读取', true);
+    return requestResponsesStream(endpoint, headers, finalBody, signal);
   }
 
   async function requestResponsesAgent(endpoint, headers, body) {
@@ -1352,6 +1403,17 @@
           }
           let callArgs = {};
           try { callArgs = JSON.parse(call.arguments || '{}'); } catch (_) { callArgs = {}; }
+          if (plan.candidateUrls instanceof Set && call.name === 'fetch_logged_in_link' && callArgs.url) {
+            let requestedUrl = '';
+            try { requestedUrl = new URL(callArgs.url, location.href).href; } catch (_) {}
+            if (!plan.candidateUrls.has(requestedUrl)) {
+              const message = '这是论坛热门汇总任务。当前已预读取候选帖子，请不要读取当前点开的文章、看板首页或其他非候选链接。';
+              showAgentProgress(`${call.name} 已拦截非候选链接`, true);
+              input.push({ type: 'function_call_output', call_id: call.call_id, output: message });
+              toolResults.set(`${call.name}:${requestedUrl}`, message);
+              continue;
+            }
+          }
           let signature = `${call.name}:${JSON.stringify(callArgs)}`;
           if (call.name === 'fetch_logged_in_link' && callArgs.url) {
             try { signature = `${call.name}:${new URL(callArgs.url, location.href).href}`; } catch (_) {}
@@ -1374,7 +1436,7 @@
           input = boundAgentInput(input);
         }
       }
-      return '网页信息读取步骤已达到上限，请根据已有信息给出结论。';
+      return await requestFinalAgentAnswer(endpoint, headers, { ...body }, input, controller.signal);
     } finally {
       if (activeAgentController === controller) activeAgentController = null;
     }
@@ -1437,11 +1499,14 @@
     activeAgentTrace.innerHTML = '<summary>查看调用过程</summary><div class=\"agent-trace-body\"></div>';
     pending.appendChild(activeAgentTrace);
     const serial = ++requestSerial;
+    activeAgentTrace.querySelector('summary').textContent = '查看调用过程 · 任务 ' + serial;
     try {
       const sourceImages = providedImages || (['selection', 'element'].includes(mode) ? [] : getPageImages());
       const images = await prepareImageInputs(sourceImages);
       const prompt = createPrompt(mode, question);
-      const cachedAnswer = readAnswerCache(prompt, images);
+      const liveResearch = createAgentPlan([{ role: 'user', content: prompt }]).requiresResearch;
+      const cachedAnswer = liveResearch ? '' : readAnswerCache(prompt, images);
+      if (liveResearch) showAgentProgress('实时研究任务 · 已跳过旧回答缓存', true);
       if (cachedAnswer) {
         setPending(pending, cachedAnswer, true);
         activeAgentMessage = null;
@@ -1550,7 +1615,7 @@
       <aside class="guide-panel" hidden aria-label="页面导览" role="dialog" aria-modal="true">
         <div class="guide-window">
           <header class="guide-header">
-            <div class="guide-header-copy"><h1>页面导览 <span class="guide-version">v1.45.0 · 2026-12-20 17:02</span></h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
+            <div class="guide-header-copy"><h1>页面导览 <span class="guide-version">v${SCRIPT_VERSION} · ${SCRIPT_RELEASED_AT.slice(0, 16)}</span></h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
             <button class="guide-close" type="button" aria-label="关闭">×</button>
           </header>
           <div class="guide-body">
