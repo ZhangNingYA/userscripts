@@ -2,8 +2,8 @@
 // @name         网页助手 AI
 // @name:en      Webpage Guide AI
 // @namespace    https://scripts.fulafu.com/
-// @version      1.41.0
-// @lastUpdated  2026-12-20 16:18
+// @version      1.42.0
+// @lastUpdated  2026-12-20 16:39
 // @description  看懂网页结构、网站内容、选中文本和控件作用，并获得下一步建议；支持回答缓存和持久化接口设置。
 // @description:en Map webpage structure, explain site content, selected text, and controls, then suggest practical next steps with answer caching and persistent AI settings.
 // @author       ZhangNingYA
@@ -25,8 +25,8 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '1.41.0';
-  const SCRIPT_RELEASED_AT = '2026-12-20 16:18:00 UTC+8';
+  const SCRIPT_VERSION = '1.42.0';
+  const SCRIPT_RELEASED_AT = '2026-12-20 16:39:00 UTC+8';
   const ROOT_ID = 'webpage-guide-ai-root';
   const STORAGE_KEY = 'webpage-guide-ai-config-v1';
   const MAX_PAGE_TEXT = 10000;
@@ -61,7 +61,8 @@
     '回答要直接面向用户的下一步行动，不要编造网页不存在的功能，也不要假装已经点击或执行了操作。',
     '涉及账号、付款、授权、删除、发布或提交时，说明可能的影响，并建议用户确认后再操作。',
     '当用户提到按钮、链接、子页面、接口、访问、打开、获取、查看详情或页面中的某个入口时，必须优先调用工具。先调用 read_page 或 find_link 获取真实链接，再调用 fetch_logged_in_link 读取目标内容。不要只根据已有上下文猜测，也不要直接声称无法访问。',
-    '当用户要求寻找优惠、活动、羊毛、兑换码、免费额度或类似信息时，必须先调用 search_current_site 搜索站内结果，再调用 fetch_logged_in_link 读取最相关的多个话题和评论。总结时区分作者宣称、评论实测、已失效和无法验证，不要把营销文案当成事实。'
+    '当用户要求寻找优惠、活动、羊毛、兑换码、免费额度或类似信息时，必须先调用 search_current_site 搜索站内结果，再调用 fetch_logged_in_link 读取最相关的多个话题和评论。总结时区分作者宣称、评论实测、已失效和无法验证，不要把营销文案当成事实。',
+    '当用户要求总结热门帖、趋势、排行、多个帖子或评论观点时，必须先制定执行计划，至少读取 3 篇相关帖子的正文和评论，再总结。不能只根据列表标题回答，也不能先要求用户手动提供链接。'
   ].join('\n');
 
   const css = `
@@ -1231,11 +1232,90 @@
   const MAX_AGENT_REQUEST_CHARS = 30000;
   function boundAgentInput(input) { let items = input.map((item) => ({ ...item })); const size = () => JSON.stringify(items).length; if (size() <= MAX_AGENT_REQUEST_CHARS) return items; const keep = items.slice(0, 2); const tail = items.slice(-6); items = [...keep, ...tail]; while (size() > MAX_AGENT_REQUEST_CHARS && items.length > 2) { const index = items.length > 3 ? 2 : items.length - 1; const item = items[index]; if (typeof item?.output === 'string') item.output = item.output.slice(-6000); else if (typeof item?.content === 'string') item.content = item.content.slice(-6000); else items.splice(index, 1); } return items; }
 
+  function getAgentInputText(input) {
+    return (input || []).map((item) => {
+      if (typeof item?.content === 'string') return item.content;
+      if (Array.isArray(item?.content)) return item.content.map((part) => part?.text || '').join('\n');
+      return '';
+    }).join('\n');
+  }
+
+  function createAgentPlan(input) {
+    const text = getAgentInputText(input);
+    const researchIntent = /热门|趋势|排行|热帖|多个帖子|帖子.*总结|总结.*帖子|评论.*观点|观点.*评论|讨论.*总结/.test(text);
+    if (!researchIntent) return { type: 'general', requiresResearch: false };
+    return {
+      type: 'board_research',
+      requiresResearch: true,
+      minPosts: 3,
+      maxPosts: 5,
+      requireComments: true,
+      goal: '读取热门帖子正文和评论后总结主题趋势与观点分歧'
+    };
+  }
+
+  function getResearchCandidates(limit = 5) {
+    const candidates = collectElements(document, (element) => {
+      if (!element.matches('a[href]') || !element.getClientRects().length) return false;
+      try { return new URL(element.href, location.href).origin === location.origin && new URL(element.href, location.href).href !== location.href; }
+      catch (_) { return false; }
+    }, 120).map((link) => {
+      const container = link.closest('li, article, tr, [role="article"]') || link.parentElement;
+      const context = cleanText(container?.innerText || link.innerText || '', 500);
+      const title = cleanInline(link.innerText || link.getAttribute('aria-label') || '', 220);
+      const likesMatch = context.match(/♥\s*(\d+)/);
+      return {
+        title,
+        url: new URL(link.href, location.href).href,
+        likes: likesMatch ? Number(likesMatch[1]) : 0,
+        pinned: /置顶|公告/.test(context),
+        context
+      };
+    }).filter((item) => item.title && item.url)
+      .filter((item, index, list) => list.findIndex((candidate) => candidate.url === item.url) === index)
+      .sort((a, b) => Number(a.pinned) - Number(b.pinned) || b.likes - a.likes)
+      .slice(0, limit);
+    return candidates;
+  }
+
+  async function collectPlannedResearch(input, plan, signal) {
+    if (!plan.requiresResearch) return input;
+    showAgentProgress(`任务规划 · ${plan.goal}`, true);
+    const candidates = getResearchCandidates(plan.maxPosts);
+    if (!candidates.length) {
+      showAgentProgress('任务规划 · 当前页面没有可读取的帖子链接', true);
+      return input;
+    }
+    showAgentProgress(`任务规划 · 已选出 ${candidates.length} 篇候选帖子，开始读取正文和评论`, true);
+    const evidence = [];
+    for (let index = 0; index < candidates.length; index += 1) {
+      if (signal.aborted) throw new Error('已取消本次任务。');
+      const candidate = candidates[index];
+      showAgentProgress(`第 0 步 · 读取帖子 ${index + 1}/${candidates.length} · ${candidate.title}`, true);
+      try {
+        const result = await executeAgentTool('fetch_logged_in_link', { url: candidate.url });
+        const text = String(result || '');
+        if (!text.startsWith('工具执行失败')) evidence.push(`【帖子 ${index + 1}】${candidate.title}\n链接：${candidate.url}\n热度：${candidate.likes}\n${text.slice(0, 4200)}`);
+        showAgentProgress(`帖子 ${index + 1}/${candidates.length} 返回 ${text.startsWith('工具执行失败') ? '失败' : '成功'}`, true);
+      } catch (error) {
+        showAgentProgress(`帖子 ${index + 1}/${candidates.length} 返回失败 · ${error.message}`, true);
+      }
+    }
+    const packet = evidence.length >= plan.minPosts
+      ? `\n\n【脚本按任务计划预读取的正文和评论证据】\n已成功读取 ${evidence.length} 篇。\n${evidence.join('\n\n').slice(0, 20000)}\n\n请只依据这些证据总结，明确区分作者主张、评论反馈和无法确认的内容。`
+      : `\n\n【任务计划结果】只成功读取 ${evidence.length}/${plan.minPosts} 篇帖子正文和评论。请明确说明证据不足，不要根据标题编造观点。\n${evidence.join('\n\n').slice(0, 12000)}`;
+    input.push({ role: 'user', content: [{ type: 'input_text', text: packet }] });
+    return input;
+  }
+
   async function requestResponsesAgent(endpoint, headers, body) {
     const controller = new AbortController();
     activeAgentController = controller;
     try {
       let input = boundAgentInput(body.input);
+      const plan = createAgentPlan(input);
+      if (plan.requiresResearch) showAgentProgress(`任务规划 · ${plan.goal}（至少读取 ${plan.minPosts} 篇正文和评论）`, true);
+      input = await collectPlannedResearch(input, plan, controller.signal);
       const seenCalls = new Set();
       const toolResults = new Map();
       for (let step = 0; step < AGENT_MAX_STEPS; step += 1) {
@@ -1458,7 +1538,7 @@
       <aside class="guide-panel" hidden aria-label="页面导览" role="dialog" aria-modal="true">
         <div class="guide-window">
           <header class="guide-header">
-            <div class="guide-header-copy"><h1>页面导览 <span class="guide-version">v1.41.0 · 2026-12-20 16:18</span></h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
+            <div class="guide-header-copy"><h1>页面导览 <span class="guide-version">v1.42.0 · 2026-12-20 16:39</span></h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
             <button class="guide-close" type="button" aria-label="关闭">×</button>
           </header>
           <div class="guide-body">
