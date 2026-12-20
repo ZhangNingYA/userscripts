@@ -2,8 +2,8 @@
 // @name         网页助手 AI
 // @name:en      Webpage Guide AI
 // @namespace    https://scripts.fulafu.com/
-// @version      1.44.0
-// @lastUpdated  2026-12-20 16:47
+// @version      1.45.0
+// @lastUpdated  2026-12-20 17:02
 // @description  看懂网页结构、网站内容、选中文本和控件作用，并获得下一步建议；支持回答缓存和持久化接口设置。
 // @description:en Map webpage structure, explain site content, selected text, and controls, then suggest practical next steps with answer caching and persistent AI settings.
 // @author       ZhangNingYA
@@ -25,8 +25,8 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '1.44.0';
-  const SCRIPT_RELEASED_AT = '2026-12-20 16:47:00 UTC+8';
+  const SCRIPT_VERSION = '1.45.0';
+  const SCRIPT_RELEASED_AT = '2026-12-20 17:02:00 UTC+8';
   const ROOT_ID = 'webpage-guide-ai-root';
   const STORAGE_KEY = 'webpage-guide-ai-config-v1';
   const MAX_PAGE_TEXT = 10000;
@@ -1006,6 +1006,7 @@
   function showAgentProgress(text, append = false) { if (!activeAgentMessage) return; if (append) activeAgentSteps.push(text); else if (!activeAgentSteps.length || activeAgentSteps[activeAgentSteps.length - 1] !== text) activeAgentSteps.push(text); const body = activeAgentTrace?.querySelector('.agent-trace-body'); if (body) body.innerHTML = activeAgentSteps.map((item) => `<div>• ${item}</div>`).join(''); }
 
   const AGENT_MAX_STEPS = 4;
+  const MAX_TOOL_CALLS_PER_STEP = 4;
   const AGENT_TOOLS = [{ type: 'function', name: 'read_page', description: '读取当前网页结构、主要内容和可见链接', parameters: { type: 'object', properties: {} } }, { type: 'function', name: 'search_current_site', description: '在当前网站内搜索优惠、活动、话题或其他关键词，并返回结果标题、链接和摘要', parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } }, { type: 'function', name: 'find_link', description: '按按钮或链接文字查找页面中的可访问链接', parameters: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } }, { type: 'function', name: 'read_selection', description: '读取当前选中的网页文字', parameters: { type: 'object', properties: {} } }, { type: 'function', name: 'inspect_element', description: '读取最近点击的网页控件信息', parameters: { type: 'object', properties: {} } }, { type: 'function', name: 'load_more_content', description: '向下滚动并加载更多内容', parameters: { type: 'object', properties: {} } }, { type: 'function', name: 'fetch_logged_in_link', description: '使用当前登录状态读取当前网站内的链接和评论', parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] } }, { type: 'function', name: 'send_to_qq', description: '把简短内容发送到配置好的 QQ 通知接口', parameters: { type: 'object', properties: { title: { type: 'string' }, content: { type: 'string' } }, required: ['content'] } }, { type: 'function', name: 'click_element', description: '点击当前网页中安全的按钮或链接', parameters: { type: 'object', properties: { selector: { type: 'string' } }, required: ['selector'] } }, { type: 'function', name: 'fill_form_field', description: '填写当前网页中的普通文本字段', parameters: { type: 'object', properties: { selector: { type: 'string' }, value: { type: 'string' } }, required: ['selector', 'value'] } }];
   function compactFetchedContent(text, contentType) { const source = String(text || ''); if (!/html/i.test(contentType || '') && !/<html|<!doctype/i.test(source.slice(0, 300))) return source.slice(0, 8000); const doc = new DOMParser().parseFromString(source, 'text/html'); doc.querySelectorAll('script,style,noscript,svg,iframe,nav,footer').forEach((node) => node.remove()); return cleanText(doc.body?.innerText || doc.body?.textContent || '', 8000); }
 
@@ -1343,7 +1344,12 @@
           return await requestResponsesStream(endpoint, headers, { ...body, input }, controller.signal);
         }
         input = boundAgentInput([...input, ...(data.output || [])]);
-        for (const call of calls.slice(0, 2)) {
+        for (const [callIndex, call] of calls.entries()) {
+          if (callIndex >= MAX_TOOL_CALLS_PER_STEP) {
+            showAgentProgress(`第 ${step + 1} 步 · 工具调用超过本轮上限，已跳过 ${call.name}`, true);
+            input.push({ type: 'function_call_output', call_id: call.call_id, output: '本轮工具调用数量已达到上限，请根据已返回的结果继续，不要重复调用。' });
+            continue;
+          }
           let callArgs = {};
           try { callArgs = JSON.parse(call.arguments || '{}'); } catch (_) { callArgs = {}; }
           let signature = `${call.name}:${JSON.stringify(callArgs)}`;
@@ -1544,7 +1550,7 @@
       <aside class="guide-panel" hidden aria-label="页面导览" role="dialog" aria-modal="true">
         <div class="guide-window">
           <header class="guide-header">
-            <div class="guide-header-copy"><h1>页面导览 <span class="guide-version">v1.44.0 · 2026-12-20 16:47</span></h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
+            <div class="guide-header-copy"><h1>页面导览 <span class="guide-version">v1.45.0 · 2026-12-20 17:02</span></h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
             <button class="guide-close" type="button" aria-label="关闭">×</button>
           </header>
           <div class="guide-body">
