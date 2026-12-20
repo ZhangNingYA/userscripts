@@ -2,8 +2,8 @@
 // @name         网页助手 AI
 // @name:en      Webpage Guide AI
 // @namespace    https://scripts.fulafu.com/
-// @version      1.34.0
-// @lastUpdated  2026-12-19 20:07
+// @version      1.37.0
+// @lastUpdated  2026-12-20 12:00
 // @description  看懂网页结构、网站内容、选中文本和控件作用，并获得下一步建议；支持回答缓存和持久化接口设置。
 // @description:en Map webpage structure, explain site content, selected text, and controls, then suggest practical next steps with answer caching and persistent AI settings.
 // @author       ZhangNingYA
@@ -25,24 +25,24 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '1.34.0';
-  const SCRIPT_RELEASED_AT = '2026-12-19 20:07:00 UTC+8';
+  const SCRIPT_VERSION = '1.37.0';
+  const SCRIPT_RELEASED_AT = '2026-12-20 12:00:00 UTC+8';
   const ROOT_ID = 'webpage-guide-ai-root';
   const STORAGE_KEY = 'webpage-guide-ai-config-v1';
   const MAX_PAGE_TEXT = 10000;
   const MAX_CONTEXT = 14000;
   const MAX_SELECTION = 5000;
   const MAX_ELEMENT_CONTEXT = 1600;
-  const REQUEST_TIMEOUT_MS = 120000;
+  const REQUEST_TIMEOUT_MS = 30000;
   const LAST_CLICK_KEY = 'webpage-guide-ai-last-click-v1';
   const LAST_CLICK_TTL_MS = 10 * 60 * 1000;
   const ANSWER_CACHE_KEY = 'webpage-guide-ai-answer-cache-v1';
   const ANSWER_CACHE_TTL_MS = 30 * 60 * 1000;
   const ANSWER_CACHE_LIMIT = 12;
   const LAYOUT_KEY = 'webpage-guide-ai-layout-v1';
-  const PAGE_LOAD_MAX_STEPS = 5;
-  const PAGE_LOAD_WAIT_MS = 650;
-  const MAX_IMAGE_BYTES = 6 * 1024 * 1024;
+  const PAGE_LOAD_MAX_STEPS = 3;
+  const PAGE_LOAD_WAIT_MS = 450;
+  const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
   const DEFAULT_CONFIG = {
     endpoint: 'https://api.openai.com/v1/responses',
     model: 'gpt-5.6'
@@ -56,7 +56,8 @@
     '如果请求中附带图片，请结合图片画面和网页文字回答，并说明无法从图片确认的部分。',
     '回答要直接面向用户的下一步行动，不要编造网页不存在的功能，也不要假装已经点击或执行了操作。',
     '涉及账号、付款、授权、删除、发布或提交时，说明可能的影响，并建议用户确认后再操作。',
-    '当用户提到按钮、链接、子页面、接口、访问、打开、获取、查看详情或页面中的某个入口时，必须优先调用工具。先调用 read_page 或 find_link 获取真实链接，再调用 fetch_logged_in_link 读取目标内容。不要只根据已有上下文猜测，也不要直接声称无法访问。'
+    '当用户提到按钮、链接、子页面、接口、访问、打开、获取、查看详情或页面中的某个入口时，必须优先调用工具。先调用 read_page 或 find_link 获取真实链接，再调用 fetch_logged_in_link 读取目标内容。不要只根据已有上下文猜测，也不要直接声称无法访问。',
+    '当用户要求寻找优惠、活动、羊毛、兑换码、免费额度或类似信息时，必须先调用 search_current_site 搜索站内结果，再调用 fetch_logged_in_link 读取最相关的多个话题和评论。总结时区分作者宣称、评论实测、已失效和无法验证，不要把营销文案当成事实。'
   ].join('\n');
 
   const css = `
@@ -215,6 +216,8 @@
   let activeAgentTrace = null;
   let actionCancelRequested = false;
   let activeStreamController = null;
+  let activeAgentController = null;
+  let actionInProgress = false;
   let pageLoadActive = false;
 
   function safeRead(key, fallback) {
@@ -919,33 +922,154 @@
 
   function showAgentProgress(text, append = false) { if (!activeAgentMessage) return; if (append) activeAgentSteps.push(text); else if (!activeAgentSteps.length || activeAgentSteps[activeAgentSteps.length - 1] !== text) activeAgentSteps.push(text); const body = activeAgentTrace?.querySelector('.agent-trace-body'); if (body) body.innerHTML = activeAgentSteps.map((item) => `<div>• ${item}</div>`).join(''); }
 
-  const AGENT_MAX_STEPS = 8;
-  const AGENT_TOOLS = [{ type: 'function', name: 'read_page', description: '读取当前网页结构、主要内容和可见链接', parameters: { type: 'object', properties: {} } }, { type: 'function', name: 'find_link', description: '按按钮或链接文字查找页面中的可访问链接', parameters: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } }, { type: 'function', name: 'read_selection', description: '读取当前选中的网页文字', parameters: { type: 'object', properties: {} } }, { type: 'function', name: 'inspect_element', description: '读取最近点击的网页控件信息', parameters: { type: 'object', properties: {} } }, { type: 'function', name: 'load_more_content', description: '向下滚动并加载更多内容', parameters: { type: 'object', properties: {} } }, { type: 'function', name: 'fetch_logged_in_link', description: '使用当前登录状态读取同源链接', parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] } }, { type: 'function', name: 'send_to_qq', description: '把简短内容发送到配置好的 QQ 通知接口', parameters: { type: 'object', properties: { title: { type: 'string' }, content: { type: 'string' } }, required: ['content'] } }, { type: 'function', name: 'click_element', description: '点击当前网页中安全的按钮或链接', parameters: { type: 'object', properties: { selector: { type: 'string' } }, required: ['selector'] } }, { type: 'function', name: 'fill_form_field', description: '填写当前网页中的普通文本字段', parameters: { type: 'object', properties: { selector: { type: 'string' }, value: { type: 'string' } }, required: ['selector', 'value'] } }];
+  const AGENT_MAX_STEPS = 4;
+  const AGENT_TOOLS = [{ type: 'function', name: 'read_page', description: '读取当前网页结构、主要内容和可见链接', parameters: { type: 'object', properties: {} } }, { type: 'function', name: 'search_current_site', description: '在当前网站内搜索优惠、活动、话题或其他关键词，并返回结果标题、链接和摘要', parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } }, { type: 'function', name: 'find_link', description: '按按钮或链接文字查找页面中的可访问链接', parameters: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } }, { type: 'function', name: 'read_selection', description: '读取当前选中的网页文字', parameters: { type: 'object', properties: {} } }, { type: 'function', name: 'inspect_element', description: '读取最近点击的网页控件信息', parameters: { type: 'object', properties: {} } }, { type: 'function', name: 'load_more_content', description: '向下滚动并加载更多内容', parameters: { type: 'object', properties: {} } }, { type: 'function', name: 'fetch_logged_in_link', description: '使用当前登录状态读取当前网站内的链接和评论', parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] } }, { type: 'function', name: 'send_to_qq', description: '把简短内容发送到配置好的 QQ 通知接口', parameters: { type: 'object', properties: { title: { type: 'string' }, content: { type: 'string' } }, required: ['content'] } }, { type: 'function', name: 'click_element', description: '点击当前网页中安全的按钮或链接', parameters: { type: 'object', properties: { selector: { type: 'string' } }, required: ['selector'] } }, { type: 'function', name: 'fill_form_field', description: '填写当前网页中的普通文本字段', parameters: { type: 'object', properties: { selector: { type: 'string' }, value: { type: 'string' } }, required: ['selector', 'value'] } }];
   function compactFetchedContent(text, contentType) { const source = String(text || ''); if (!/html/i.test(contentType || '') && !/<html|<!doctype/i.test(source.slice(0, 300))) return source.slice(0, 8000); const doc = new DOMParser().parseFromString(source, 'text/html'); doc.querySelectorAll('script,style,noscript,svg,iframe,nav,footer').forEach((node) => node.remove()); return cleanText(doc.body?.innerText || doc.body?.textContent || '', 8000); }
+
+  async function searchCurrentSite(query) {
+    const text = cleanInline(query, 180);
+    if (!text) throw new Error('搜索关键词不能为空。');
+    const target = new URL('/search.json', location.origin);
+    target.searchParams.set('q', text);
+    let source = '';
+    let contentType = 'application/json';
+    if (typeof GM_xmlhttpRequest === 'function') {
+      source = await new Promise((resolve, reject) => GM_xmlhttpRequest({
+        method: 'GET', url: target.href, withCredentials: true, timeout: REQUEST_TIMEOUT_MS,
+        onload: (response) => { contentType = response.responseHeaders || contentType; resolve(response.responseText || ''); },
+        onerror: () => reject(new Error('站内搜索请求失败。')),
+        ontimeout: () => reject(new Error('站内搜索请求超时。'))
+      }));
+    } else {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+      try {
+        const response = await fetch(target.href, { credentials: 'include', signal: controller.signal });
+        contentType = response.headers.get('content-type') || contentType;
+        source = await response.text();
+      } catch (error) {
+        if (error.name === 'AbortError') throw new Error('站内搜索请求超时。');
+        throw error;
+      } finally { clearTimeout(timer); }
+    }
+    let links = [];
+    let summary = '';
+    try {
+      const data = JSON.parse(source);
+      const posts = Array.isArray(data?.posts) ? data.posts : [];
+      links = posts.map((post) => ({
+        title: cleanInline(post.blurb || post.topic_title || post.raw || '', 260),
+        url: new URL(`/t/topic/${post.topic_id}/${post.post_number || 1}`, location.origin).href
+      })).filter((item) => item.title).filter((item, index, list) => list.findIndex((candidate) => candidate.url === item.url) === index).slice(0, 20);
+      summary = posts.slice(0, 20).map((post) => cleanText(post.blurb || post.raw || '', 500)).filter(Boolean).join('\n\n');
+    } catch (_) {
+      const doc = new DOMParser().parseFromString(source, 'text/html');
+      links = [...doc.querySelectorAll('a[href]')]
+        .map((link) => ({ title: cleanInline(link.innerText || link.getAttribute('aria-label') || '', 180), url: link.href }))
+        .filter((item) => item.title && /^https?:/i.test(item.url) && new URL(item.url).origin === location.origin)
+        .filter((item, index, list) => list.findIndex((candidate) => candidate.url === item.url) === index)
+        .filter((item) => !/搜索|登录|注册|首页|类别|标签/.test(item.title))
+        .slice(0, 20);
+      summary = compactFetchedContent(source, contentType);
+    }
+    return `站内搜索关键词：${text}\n搜索地址：${target.href}\n结果链接：\n${links.length ? links.map((item, index) => `${index + 1}. ${item.title} -> ${item.url}`).join('\n') : '未找到可访问的结果链接。'}\n\n结果摘要：\n${summary || '无文字结果。'}`.slice(0, MAX_CONTEXT);
+  }
 
   async function executeAgentTool(name, args = {}) {
     if (name === 'read_page') return getPageContext();
+    if (name === 'search_current_site') return searchCurrentSite(args.query);
     if (name === 'find_link') { const query = String(args.text || '').trim().toLowerCase(); const matches = [...document.querySelectorAll('a[href]')].filter((link) => link.getClientRects().length && `${link.innerText || ''} ${link.getAttribute('aria-label') || ''}`.toLowerCase().includes(query)).slice(0, 10); return matches.length ? matches.map((link) => `${cleanInline(link.innerText || link.getAttribute('aria-label') || '', 120)} -> ${link.href}`).join('\n') : '没有找到匹配的可见链接。'; }
     if (name === 'read_selection') return getSelectionText() || '当前没有选中文本。';
     if (name === 'inspect_element') return lastClicked?.detail || '没有最近点击记录。';
     if (name === 'load_more_content') { await loadMorePage({ announce: false }); return getPageContext(); }
-    if (name === 'fetch_logged_in_link') { const target = new URL(args.url, location.href); const read = () => new Promise((resolve, reject) => GM_xmlhttpRequest({ method: 'GET', url: target.href, withCredentials: true, timeout: REQUEST_TIMEOUT_MS, onload: (response) => resolve(`HTTP ${response.status}\nContent-Type: ${response.responseHeaders?.match(/content-type:\s*([^\r\n]+)/i)?.[1] || 'unknown'}\n${compactFetchedContent(response.responseText, response.responseHeaders)}`), onerror: () => reject(new Error('接口请求失败或被浏览器拦截。')), ontimeout: () => reject(new Error('接口请求超时。')) })); if (typeof GM_xmlhttpRequest === 'function') return read(); const response = await fetch(target.href, { credentials: 'include' }); return `HTTP ${response.status}\n${(await response.text()).slice(0, MAX_CONTEXT)}`; }
-    if (name === 'send_to_qq') { const content = String(args.content || '').trim().slice(0, 4000); if (!content) throw new Error('发送内容不能为空。'); const response = await fetch('https://tf.fulafu.com/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ format: 'text', title: String(args.title || '网页助手 AI').slice(0, 120), body: content }) }); const result = await response.text(); if (!response.ok) throw new Error(`QQ 接口返回 HTTP ${response.status}`); return `QQ 通知已发送：${result.slice(0, 500)}`; }
+    if (name === 'fetch_logged_in_link') {
+      const target = new URL(args.url, location.href);
+      if (!['http:', 'https:'].includes(target.protocol)) throw new Error('只允许读取 HTTP 或 HTTPS 链接。');
+      if (target.origin !== location.origin) throw new Error('出于安全原因，只允许读取当前网站内的链接。');
+      const read = () => new Promise((resolve, reject) => GM_xmlhttpRequest({
+        method: 'GET', url: target.href, withCredentials: true, timeout: REQUEST_TIMEOUT_MS,
+        onload: (response) => resolve(`HTTP ${response.status}\nContent-Type: ${response.responseHeaders?.match(/content-type:\s*([^\r\n]+)/i)?.[1] || 'unknown'}\n${compactFetchedContent(response.responseText, response.responseHeaders)}`),
+        onerror: () => reject(new Error('接口请求失败或被浏览器拦截。')),
+        ontimeout: () => reject(new Error('接口请求超时。'))
+      }));
+      if (typeof GM_xmlhttpRequest === 'function') return read();
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+      try {
+        const response = await fetch(target.href, { credentials: 'include', signal: controller.signal });
+        return `HTTP ${response.status}\n${(await response.text()).slice(0, MAX_CONTEXT)}`;
+      } catch (error) {
+        if (error.name === 'AbortError') throw new Error('接口请求超时。');
+        throw error;
+      } finally { clearTimeout(timer); }
+    }
+    if (name === 'send_to_qq') {
+      const content = String(args.content || '').trim().slice(0, 4000);
+      if (!content) throw new Error('发送内容不能为空。');
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+      try {
+        const response = await fetch('https://tf.fulafu.com/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ format: 'text', title: String(args.title || '网页助手 AI').slice(0, 120), body: content }), signal: controller.signal });
+        const result = await response.text();
+        if (!response.ok) throw new Error(`QQ 接口返回 HTTP ${response.status}`);
+        return `QQ 通知已发送：${result.slice(0, 500)}`;
+      } catch (error) {
+        if (error.name === 'AbortError') throw new Error('QQ 接口请求超时。');
+        throw error;
+      } finally { clearTimeout(timer); }
+    }
     if (name === 'click_element') { const element = document.querySelector(String(args.selector || '')); if (!element || !element.getClientRects().length) throw new Error('找不到可见的目标元素。'); const text = `${element.textContent || ''} ${element.getAttribute('aria-label') || ''}`.toLowerCase(); if (/提交|删除|付款|支付|购买|确认订单|submit|delete|pay|buy|password/.test(text)) throw new Error('该控件可能产生高风险操作，已拦截。'); element.click(); return `已点击：${(element.textContent || element.getAttribute('aria-label') || element.tagName).trim().slice(0, 120)}`; }
     if (name === 'fill_form_field') { const element = document.querySelector(String(args.selector || '')); if (!element || !element.getClientRects().length) throw new Error('找不到可见的表单字段。'); if (!['INPUT', 'TEXTAREA'].includes(element.tagName)) throw new Error('只允许填写文本输入框。'); const type = String(element.type || '').toLowerCase(); if (/password|file|hidden/.test(type)) throw new Error('不允许填写密码、文件或隐藏字段。'); element.focus(); element.value = String(args.value || '').slice(0, 2000); element.dispatchEvent(new Event('input', { bubbles: true })); element.dispatchEvent(new Event('change', { bubbles: true })); return `已填写字段：${element.name || element.id || element.tagName}`; }
     throw new Error(`未知工具：${name}`);
   }
   function boundRequestBody(body) { let next = { ...body, input: boundAgentInput(body.input || []) }; const trimInput = () => { next.input = next.input.map((item) => { const copy = { ...item }; if (Array.isArray(copy.content)) copy.content = copy.content.filter((part) => part.type !== 'input_image').map((part) => part.text ? { ...part, text: part.text.slice(-6000) } : part); else if (typeof copy.content === 'string') copy.content = copy.content.slice(-6000); if (typeof copy.output === 'string') copy.output = copy.output.slice(-6000); return copy; }); }; trimInput(); while (JSON.stringify(next).length > 50000 && next.input.length > 2) { next.input.splice(2, 1); trimInput(); } return next; }
 
-  function requestAgentPayload(endpoint, headers, body) {
-    if (typeof GM_xmlhttpRequest !== 'function') return fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(boundRequestBody(body)) }).then(async (response) => ({ status: response.status, text: await response.text() }));
-    return new Promise((resolve, reject) => GM_xmlhttpRequest({ method: 'POST', url: endpoint, headers, data: JSON.stringify(boundRequestBody(body)), timeout: REQUEST_TIMEOUT_MS, onload: (response) => resolve({ status: response.status, text: response.responseText }), onerror: () => reject(new Error('无法连接到 AI 接口。')), ontimeout: () => reject(new Error('AI 接口响应超时。')) }));
+  function requestAgentPayload(endpoint, headers, body, signal) {
+    const payload = JSON.stringify(boundRequestBody(body));
+    if (typeof GM_xmlhttpRequest !== 'function') {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+      if (signal) {
+        if (signal.aborted) controller.abort();
+        else signal.addEventListener('abort', () => controller.abort(), { once: true });
+      }
+      return fetch(endpoint, { method: 'POST', headers, body: payload, signal: controller.signal })
+        .then(async (response) => ({ status: response.status, text: await response.text() }))
+        .catch((error) => {
+          if (error.name === 'AbortError') throw new Error('AI 请求已取消或超时。');
+          throw error;
+        })
+        .finally(() => clearTimeout(timer));
+    }
+    return new Promise((resolve, reject) => {
+      let request = null;
+      let settled = false;
+      const cleanup = () => signal?.removeEventListener('abort', abort);
+      const finish = (callback, value) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        callback(value);
+      };
+      const abort = () => {
+        try { request?.abort(); } catch (_) {}
+        finish(reject, new Error('AI 请求已取消。'));
+      };
+      if (signal?.aborted) return abort();
+      signal?.addEventListener('abort', abort, { once: true });
+      try {
+        request = GM_xmlhttpRequest({
+          method: 'POST', url: endpoint, headers, data: payload, timeout: REQUEST_TIMEOUT_MS,
+          onload: (response) => finish(resolve, { status: response.status, text: response.responseText }),
+          onerror: () => finish(reject, new Error('无法连接到 AI 接口。')),
+          ontimeout: () => finish(reject, new Error('AI 接口响应超时。'))
+        });
+      } catch (error) { finish(reject, error); }
+    });
   }
-  async function requestResponsesStream(endpoint, headers, body) {
-    activeStreamController = new AbortController();
-    const streamTimer = setTimeout(() => activeStreamController.abort(), 30000);
-    let response;
-    try { response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify({ ...body, stream: true }), signal: activeStreamController.signal }); } finally { clearTimeout(streamTimer); activeStreamController = null; }
+
+  async function requestResponsesStream(endpoint, headers, body, signal) {
+    const response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify({ ...body, stream: true }), signal });
     if (!response.ok || !response.body) throw new Error(`流式接口请求失败（HTTP ${response.status}）`);
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
@@ -957,9 +1081,25 @@
       if (!payload || payload === '[DONE]') return;
       let event; try { event = JSON.parse(payload); } catch (_) { return; }
       const delta = event.delta || event.output_text?.delta || (event.type === 'response.output_text.delta' ? event.delta : '');
-      if (typeof delta === 'string' && delta) { answer += delta; if (activeAgentMessage) { const bodyNode = activeAgentMessage.querySelector('.guide-message-body'); if (bodyNode) bodyNode.innerHTML = formatAnswer(answer); } }
+      if (typeof delta === 'string' && delta) {
+        answer += delta;
+        if (activeAgentMessage) {
+          const bodyNode = activeAgentMessage.querySelector('.guide-message-body');
+          if (bodyNode) bodyNode.innerHTML = formatAnswer(answer);
+        }
+      }
     };
-    while (true) { const chunk = await Promise.race([reader.read(), new Promise((_, reject) => setTimeout(() => reject(new Error('流式响应超时。')), 30000))]); if (chunk.done) break; buffer += decoder.decode(chunk.value, { stream: true }); const lines = buffer.split(/\r?\n/); buffer = lines.pop() || ''; lines.forEach(consume); }
+    while (true) {
+      let timer;
+      const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('流式响应超时。')), REQUEST_TIMEOUT_MS); });
+      let chunk;
+      try { chunk = await Promise.race([reader.read(), timeout]); } finally { clearTimeout(timer); }
+      if (chunk.done) break;
+      buffer += decoder.decode(chunk.value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() || '';
+      lines.forEach(consume);
+    }
     if (buffer) consume(buffer);
     return answer.trim() || '流式接口没有返回可显示的文字。';
   }
@@ -968,24 +1108,49 @@
   function boundAgentInput(input) { let items = input.map((item) => ({ ...item })); const size = () => JSON.stringify(items).length; if (size() <= MAX_AGENT_REQUEST_CHARS) return items; const keep = items.slice(0, 2); const tail = items.slice(-6); items = [...keep, ...tail]; while (size() > MAX_AGENT_REQUEST_CHARS && items.length > 2) { const index = items.length > 3 ? 2 : items.length - 1; const item = items[index]; if (typeof item?.output === 'string') item.output = item.output.slice(-6000); else if (typeof item?.content === 'string') item.content = item.content.slice(-6000); else items.splice(index, 1); } return items; }
 
   async function requestResponsesAgent(endpoint, headers, body) {
-    let input = boundAgentInput(body.input);
-    const seenCalls = new Set();
-    for (let step = 0; step < AGENT_MAX_STEPS; step += 1) {
-      if (actionCancelRequested) throw new Error('已取消本次任务。');
-      showAgentProgress(`第 ${step + 1} 步 · 等待模型决定下一步`);
-      input = boundAgentInput(input);
-      const response = await requestAgentPayload(endpoint, headers, { ...body, input, tools: AGENT_TOOLS });
-      const rawResponse = String(response.text || '').trim();
-      if (/^<!doctype html|^<html[\s>]/i.test(rawResponse)) { const preview = rawResponse.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 180); throw new Error(`AI 接口返回了 HTML 页面，不是 JSON（HTTP ${response.status}）。请检查接口地址、API 路径或代理设置。返回内容：${preview}`); }
-      let data; try { data = JSON.parse(rawResponse || '{}'); } catch (_) { throw new Error(`AI 接口返回的内容不是有效 JSON（HTTP ${response.status}）。请检查接口是否支持 Responses API。`); }
-      if (response.status < 200 || response.status >= 300) throw new Error(data?.error?.message || `接口请求失败（HTTP ${response.status}）`);
-      const calls = (data.output || []).filter((item) => item?.type === 'function_call' && item.call_id);
-      if (!calls.length) { showAgentProgress(step === 0 ? '模型未调用工具 · 直接生成回答' : '工具调用完成 · 正在流式生成答案…'); try { return await requestResponsesStream(endpoint, headers, { ...body, input }); } catch (error) { return extractResponseText(data) || `流式输出失败：${error.message}`; } }
-      input = boundAgentInput([...input, ...(data.output || [])]);
-      for (const call of calls.slice(0, 2)) { const signature = `${call.name}:${call.arguments || ''}`; if (seenCalls.has(signature)) { input.push({ type: 'function_call_output', call_id: call.call_id, output: '已检测到重复调用，请使用已有结果继续回答。' }); continue; } seenCalls.add(signature); showAgentProgress(`第 ${step + 1} 步 · 调用工具 ${call.name} · 参数已接收`, true); let result; try { result = await executeAgentTool(call.name, JSON.parse(call.arguments || '{}')); } catch (error) { result = `工具执行失败：${error.message}`; } const resultText = String(result).slice(0, MAX_CONTEXT); showAgentProgress(`${call.name} 返回 ${resultText.startsWith('工具执行失败') ? '失败' : '成功'} · ${resultText.slice(0, 90).replace(/\s+/g, ' ')}`, true); input.push({ type: 'function_call_output', call_id: call.call_id, output: resultText });
-        input = boundAgentInput(input); }
+    const controller = new AbortController();
+    activeAgentController = controller;
+    try {
+      let input = boundAgentInput(body.input);
+      const seenCalls = new Set();
+      for (let step = 0; step < AGENT_MAX_STEPS; step += 1) {
+        if (actionCancelRequested || controller.signal.aborted) throw new Error('已取消本次任务。');
+        showAgentProgress(`第 ${step + 1} 步 · 等待模型决定下一步`);
+        input = boundAgentInput(input);
+        const response = await requestAgentPayload(endpoint, headers, { ...body, input, tools: AGENT_TOOLS }, controller.signal);
+        const rawResponse = String(response.text || '').trim();
+        if (/^<!doctype html|^<html[\s>]/i.test(rawResponse)) { const preview = rawResponse.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 180); throw new Error(`AI 接口返回了 HTML 页面，不是 JSON（HTTP ${response.status}）。请检查接口地址、API 路径或代理设置。返回内容：${preview}`); }
+        let data; try { data = JSON.parse(rawResponse || '{}'); } catch (_) { throw new Error(`AI 接口返回的内容不是有效 JSON（HTTP ${response.status}）。请检查接口是否支持 Responses API。`); }
+        if (response.status < 200 || response.status >= 300) throw new Error(data?.error?.message || `接口请求失败（HTTP ${response.status}）`);
+        const calls = (data.output || []).filter((item) => item?.type === 'function_call' && item.call_id);
+        if (!calls.length) {
+          const directAnswer = extractResponseText(data);
+          if (directAnswer) return directAnswer;
+          showAgentProgress('正在流式生成答案…');
+          return await requestResponsesStream(endpoint, headers, { ...body, input }, controller.signal);
+        }
+        input = boundAgentInput([...input, ...(data.output || [])]);
+        for (const call of calls.slice(0, 2)) {
+          const signature = `${call.name}:${call.arguments || ''}`;
+          if (seenCalls.has(signature)) {
+            input.push({ type: 'function_call_output', call_id: call.call_id, output: '已检测到重复调用，请使用已有结果继续回答。' });
+            continue;
+          }
+          seenCalls.add(signature);
+          showAgentProgress(`第 ${step + 1} 步 · 调用工具 ${call.name} · 参数已接收`, true);
+          let result;
+          try { result = await executeAgentTool(call.name, JSON.parse(call.arguments || '{}')); }
+          catch (error) { result = `工具执行失败：${error.message}`; }
+          const resultText = String(result).slice(0, MAX_CONTEXT);
+          showAgentProgress(`${call.name} 返回 ${resultText.startsWith('工具执行失败') ? '失败' : '成功'} · ${resultText.slice(0, 90).replace(/\s+/g, ' ')}`, true);
+          input.push({ type: 'function_call_output', call_id: call.call_id, output: resultText });
+          input = boundAgentInput(input);
+        }
+      }
+      return '网页信息读取步骤已达到上限，请根据已有信息给出结论。';
+    } finally {
+      if (activeAgentController === controller) activeAgentController = null;
     }
-    return '网页信息读取步骤已达到上限，请根据已有信息给出结论。';
   }
 
   function requestAI(prompt, images = []) {
@@ -1027,6 +1192,8 @@
   }
 
   async function runAction(mode, question = '', providedImages = null) {
+    if (actionInProgress) return;
+    actionInProgress = true;
     openPanel();
     actionCancelRequested = false;
     ui.send.disabled = false;
@@ -1064,6 +1231,7 @@
       activeAgentMessage = null;
     } finally {
       if (serial === requestSerial) { ui.send.disabled = false; ui.send.textContent = '发送'; }
+      actionInProgress = false;
     }
   }
 
@@ -1155,7 +1323,7 @@
       <aside class="guide-panel" hidden aria-label="页面导览" role="dialog" aria-modal="true">
         <div class="guide-window">
           <header class="guide-header">
-            <div class="guide-header-copy"><h1>页面导览 <span class="guide-version">v1.34.0 · 2026-12-19 20:07</span></h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
+            <div class="guide-header-copy"><h1>页面导览 <span class="guide-version">v1.37.0 · 2026-12-20 12:00</span></h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
             <button class="guide-close" type="button" aria-label="关闭">×</button>
           </header>
           <div class="guide-body">
@@ -1234,7 +1402,14 @@
     }));
     ui.form.addEventListener('submit', (event) => {
       event.preventDefault();
-      if (ui.send.textContent === '取消') { actionCancelRequested = true; activeStreamController?.abort(); ui.send.disabled = true; ui.send.textContent = '取消中…'; return; }
+      if (ui.send.textContent === '取消') {
+        actionCancelRequested = true;
+        activeAgentController?.abort();
+        activeStreamController?.abort();
+        ui.send.disabled = true;
+        ui.send.textContent = '取消中…';
+        return;
+      }
       const question = cleanText(ui.input.value, 3000);
       if (!question) return;
       ui.input.value = '';
