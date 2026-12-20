@@ -2,8 +2,8 @@
 // @name         网页助手 AI
 // @name:en      Webpage Guide AI
 // @namespace    https://scripts.fulafu.com/
-// @version      1.39.0
-// @lastUpdated  2026-12-20 15:57
+// @version      1.40.0
+// @lastUpdated  2026-12-20 16:12
 // @description  看懂网页结构、网站内容、选中文本和控件作用，并获得下一步建议；支持回答缓存和持久化接口设置。
 // @description:en Map webpage structure, explain site content, selected text, and controls, then suggest practical next steps with answer caching and persistent AI settings.
 // @author       ZhangNingYA
@@ -25,8 +25,8 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '1.39.0';
-  const SCRIPT_RELEASED_AT = '2026-12-20 15:57:00 UTC+8';
+  const SCRIPT_VERSION = '1.40.0';
+  const SCRIPT_RELEASED_AT = '2026-12-20 16:12:00 UTC+8';
   const ROOT_ID = 'webpage-guide-ai-root';
   const STORAGE_KEY = 'webpage-guide-ai-config-v1';
   const MAX_PAGE_TEXT = 10000;
@@ -143,6 +143,7 @@
     .guide-message.user { color: #1e40af; background: #eff6ff; }
     .guide-message.assistant { color: #172b4d; background: #fff; border: 1px solid #d9e2ec; }
     .guide-message.pending { color: #627d98; }
+    .guide-message.error { color: #8a1c1c; background: #fff7f7; border-color: #f1b8b8; }
     .guide-message-label { display: block; margin-bottom: 5px; color: #627d98; font-size: 10px; font-weight: 800; letter-spacing: .05em; text-transform: uppercase; }
     .guide-message-body { font-size: 13px; line-height: 1.7; }
     .guide-message-body p { margin: 0 0 10px; }
@@ -846,7 +847,7 @@
   function appendMessage(role, text, pending = false) {
     const message = document.createElement('div');
     message.className = `guide-message ${role}${pending ? ' pending' : ''}`;
-    message.innerHTML = `<span class="guide-message-label">${role === 'user' ? '你的问题' : '助手'}</span><div class="guide-message-body">${pending ? '处理中…' : formatAnswer(text)}</div>`;
+    message.innerHTML = `<span class="guide-message-label">${role === 'user' ? '你的问题' : '助手'}</span><div class="guide-message-body">${pending ? '正在准备请求…' : formatAnswer(text)}</div>`;
     ui.messages.appendChild(message);
     ui.messages.scrollTop = ui.messages.scrollHeight;
     return message;
@@ -856,9 +857,10 @@
     ui.messages.innerHTML = '<div class="guide-empty">选择功能，或直接提问。</div>';
   }
 
-  function setPending(message, text, fromCache = false) {
+  function setPending(message, text, fromCache = false, isError = false) {
     message.classList.remove('pending');
-    message.querySelector('.guide-message-label').textContent = fromCache ? '助手 · 缓存' : '助手';
+    message.classList.toggle('error', isError);
+    message.querySelector('.guide-message-label').textContent = isError ? '助手 · 请求失败' : (fromCache ? '助手 · 缓存' : '助手');
     const body = message.querySelector('.guide-message-body');
     body.innerHTML = formatAnswer(text);
   }
@@ -904,16 +906,60 @@
     return '';
   }
 
-  function parseApiResponse(status, responseText) {
-    let data;
-    try {
-      data = JSON.parse(responseText || '{}');
-    } catch (_) {
-      throw new Error(`接口返回了无法解析的内容（HTTP ${status}）`);
+  function getResponseContentType(headers) {
+    if (!headers) return '';
+    if (typeof headers.get === 'function') return headers.get('content-type') || '';
+    const match = String(headers).match(/(?:^|\r?\n)\s*content-type\s*:\s*([^\r\n]+)/i);
+    return match ? match[1].trim() : '';
+  }
+
+  function summarizeResponse(responseText) {
+    return String(responseText || '')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 220);
+  }
+
+  function isHtmlResponse(responseText, contentType = '') {
+    const source = String(responseText || '').trim();
+    return /html/i.test(contentType) || /^<!doctype\s+html|^<html[\s>]/i.test(source);
+  }
+
+  function formatApiFailure(status, responseText) {
+    const preview = summarizeResponse(responseText);
+    if (status === 502 && /cloudflare|bad gateway|gateway/i.test(String(responseText || ''))) {
+      return `AI 接口网关返回 HTTP 502，上游服务暂时不可用。请检查接口地址或代理设置，稍后重试。${preview ? `\n返回摘要：${preview}` : ''}`;
     }
+    return `AI 接口请求失败（HTTP ${status}）。${preview ? `\n返回摘要：${preview}` : ''}`;
+  }
+
+  function parseJsonResponse(status, responseText, contentType = '') {
+    const raw = String(responseText || '').trim();
     if (status < 200 || status >= 300) {
-      throw new Error(data?.error?.message || `接口请求失败（HTTP ${status}）`);
+      if (isHtmlResponse(raw, contentType)) throw new Error(formatApiFailure(status, raw));
+      let errorData;
+      try { errorData = JSON.parse(raw || '{}'); } catch (_) { throw new Error(formatApiFailure(status, raw)); }
+      throw new Error(errorData?.error?.message || formatApiFailure(status, raw));
     }
+    if (isHtmlResponse(raw, contentType)) {
+      throw new Error('AI 接口返回 HTML 页面，不是 JSON。请检查接口地址、API 路径或代理设置。');
+    }
+    if (contentType && !/json/i.test(contentType) && !/^\s*[\[{]/.test(raw)) {
+      throw new Error(`AI 接口返回的 Content-Type 是 ${contentType}，内容不是 JSON。请检查接口地址或代理设置。`);
+    }
+    let data;
+    try { data = JSON.parse(raw || '{}'); } catch (_) {
+      throw new Error(`AI 接口返回的内容不是有效 JSON（HTTP ${status}）。请检查接口是否支持当前 API 格式。`);
+    }
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      throw new Error('AI 接口返回了 JSON，但顶层格式不是对象。');
+    }
+    return data;
+  }
+
+  function parseApiResponse(status, responseText, contentType = '') {
+    const data = parseJsonResponse(status, responseText, contentType);
     const answer = extractResponseText(data);
     if (!answer) throw new Error('接口没有返回可显示的文字，请检查模型和接口格式。');
     return answer;
@@ -929,7 +975,7 @@
           data: JSON.stringify(body),
           timeout: REQUEST_TIMEOUT_MS,
           onload: (response) => {
-            try { resolve(parseApiResponse(response.status, response.responseText)); } catch (error) { reject(error); }
+            try { resolve(parseApiResponse(response.status, response.responseText, getResponseContentType(response.responseHeaders))); } catch (error) { reject(error); }
           },
           onerror: () => reject(new Error('无法连接到 AI 接口，请检查网络和接口地址。')),
           ontimeout: () => reject(new Error('AI 接口响应超时，请稍后重试。'))
@@ -945,7 +991,7 @@
     const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     try {
       const response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal });
-      return parseApiResponse(response.status, await response.text());
+      return parseApiResponse(response.status, await response.text(), response.headers.get('content-type') || '');
     } catch (error) {
       if (error.name === 'AbortError') throw new Error('AI 接口响应超时，请稍后重试。');
       throw error;
@@ -1068,7 +1114,7 @@
         else signal.addEventListener('abort', () => controller.abort(), { once: true });
       }
       return fetch(endpoint, { method: 'POST', headers, body: payload, signal: controller.signal })
-        .then(async (response) => ({ status: response.status, text: await response.text() }))
+        .then(async (response) => ({ status: response.status, headers: response.headers, text: await response.text() }))
         .catch((error) => {
           if (error.name === 'AbortError') throw new Error('AI 请求已取消或超时。');
           throw error;
@@ -1094,7 +1140,7 @@
       try {
         request = GM_xmlhttpRequest({
           method: 'POST', url: endpoint, headers, data: payload, timeout: REQUEST_TIMEOUT_MS,
-          onload: (response) => finish(resolve, { status: response.status, text: response.responseText }),
+          onload: (response) => finish(resolve, { status: response.status, headers: response.responseHeaders || '', text: response.responseText }),
           onerror: () => finish(reject, new Error('无法连接到 AI 接口。')),
           ontimeout: () => finish(reject, new Error('AI 接口响应超时。'))
         });
@@ -1104,7 +1150,8 @@
 
   async function requestResponsesStream(endpoint, headers, body, signal) {
     const response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify({ ...body, stream: true }), signal });
-    if (!response.ok || !response.body) throw new Error(`流式接口请求失败（HTTP ${response.status}）`);
+    if (!response.ok) throw new Error(formatApiFailure(response.status, await response.text()));
+    if (!response.body) throw new Error('流式接口没有返回可读取的响应。');
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
@@ -1147,15 +1194,18 @@
     try {
       let input = boundAgentInput(body.input);
       const seenCalls = new Set();
+      const toolResults = new Map();
       for (let step = 0; step < AGENT_MAX_STEPS; step += 1) {
         if (actionCancelRequested || controller.signal.aborted) throw new Error('已取消本次任务。');
         showAgentProgress(`第 ${step + 1} 步 · 等待模型决定下一步`);
         input = boundAgentInput(input);
         const response = await requestAgentPayload(endpoint, headers, { ...body, input, tools: AGENT_TOOLS }, controller.signal);
         const rawResponse = String(response.text || '').trim();
-        if (/^<!doctype html|^<html[\s>]/i.test(rawResponse)) { const preview = rawResponse.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 180); throw new Error(`AI 接口返回了 HTML 页面，不是 JSON（HTTP ${response.status}）。请检查接口地址、API 路径或代理设置。返回内容：${preview}`); }
-        let data; try { data = JSON.parse(rawResponse || '{}'); } catch (_) { throw new Error(`AI 接口返回的内容不是有效 JSON（HTTP ${response.status}）。请检查接口是否支持 Responses API。`); }
-        if (response.status < 200 || response.status >= 300) throw new Error(data?.error?.message || `接口请求失败（HTTP ${response.status}）`);
+        const data = parseJsonResponse(response.status, rawResponse, getResponseContentType(response.headers));
+        if (data.error?.message) throw new Error(`AI 接口返回错误：${data.error.message}`);
+        if (!Array.isArray(data.output) && typeof data.output_text !== 'string') {
+          throw new Error('AI 接口返回 JSON，但不是 Responses API 格式。请检查接口地址是否指向 /v1/responses，或改用兼容的 Chat Completions 地址。');
+        }
         const calls = (data.output || []).filter((item) => item?.type === 'function_call' && item.call_id);
         if (!calls.length) {
           const directAnswer = extractResponseText(data);
@@ -1165,17 +1215,25 @@
         }
         input = boundAgentInput([...input, ...(data.output || [])]);
         for (const call of calls.slice(0, 2)) {
-          const signature = `${call.name}:${call.arguments || ''}`;
+          let callArgs = {};
+          try { callArgs = JSON.parse(call.arguments || '{}'); } catch (_) { callArgs = {}; }
+          let signature = `${call.name}:${JSON.stringify(callArgs)}`;
+          if (call.name === 'fetch_logged_in_link' && callArgs.url) {
+            try { signature = `${call.name}:${new URL(callArgs.url, location.href).href}`; } catch (_) {}
+          }
           if (seenCalls.has(signature)) {
-            input.push({ type: 'function_call_output', call_id: call.call_id, output: '已检测到重复调用，请使用已有结果继续回答。' });
+            const previous = toolResults.get(signature) || '已检测到重复调用，请使用已有结果继续回答。';
+            showAgentProgress(`${call.name} 已跳过重复调用`, true);
+            input.push({ type: 'function_call_output', call_id: call.call_id, output: previous });
             continue;
           }
           seenCalls.add(signature);
           showAgentProgress(`第 ${step + 1} 步 · 调用工具 ${call.name} · 参数已接收`, true);
           let result;
-          try { result = await executeAgentTool(call.name, JSON.parse(call.arguments || '{}')); }
+          try { result = await executeAgentTool(call.name, callArgs); }
           catch (error) { result = `工具执行失败：${error.message}`; }
           const resultText = String(result).slice(0, MAX_CONTEXT);
+          toolResults.set(signature, resultText);
           showAgentProgress(`${call.name} 返回 ${resultText.startsWith('工具执行失败') ? '失败' : '成功'} · ${resultText.slice(0, 90).replace(/\s+/g, ' ')}`, true);
           input.push({ type: 'function_call_output', call_id: call.call_id, output: resultText });
           input = boundAgentInput(input);
@@ -1240,6 +1298,7 @@
     activeAgentSteps = [];
     activeAgentTrace = document.createElement('details');
     activeAgentTrace.className = 'agent-trace';
+    activeAgentTrace.open = true;
     activeAgentTrace.innerHTML = '<summary>查看调用过程</summary><div class=\"agent-trace-body\"></div>';
     pending.appendChild(activeAgentTrace);
     const serial = ++requestSerial;
@@ -1260,7 +1319,7 @@
       activeAgentMessage = null;
     } catch (error) {
       if (serial !== requestSerial) return;
-      setPending(pending, `${error.message}\n\n请检查设置后重试。`);
+      setPending(pending, `${error.message}\n\n请检查设置后重试。`, false, true);
       activeAgentMessage = null;
     } finally {
       if (serial === requestSerial) { ui.send.disabled = false; ui.send.textContent = '发送'; }
@@ -1356,7 +1415,7 @@
       <aside class="guide-panel" hidden aria-label="页面导览" role="dialog" aria-modal="true">
         <div class="guide-window">
           <header class="guide-header">
-            <div class="guide-header-copy"><h1>页面导览 <span class="guide-version">v1.39.0 · 2026-12-20 15:57</span></h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
+            <div class="guide-header-copy"><h1>页面导览 <span class="guide-version">v1.40.0 · 2026-12-20 16:12</span></h1><p class="guide-location">当前位于：<span class="guide-host"></span></p></div>
             <button class="guide-close" type="button" aria-label="关闭">×</button>
           </header>
           <div class="guide-body">
