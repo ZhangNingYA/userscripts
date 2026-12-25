@@ -2,8 +2,8 @@
 // @name         叔叔不约 · 自动跳过男生
 // @name:en      Shushubuyue Chat Assistant
 // @namespace    https://scripts.fulafu.com/
-// @version      1.2.0
-// @lastUpdated  2026-12-26 00:28
+// @version      1.2.1
+// @lastUpdated  2026-12-26 00:30
 // @description  跳过男生并重新匹配，新匹配到女生时自动发送一次「你好呀」。支持调速、精简界面、快捷回复与本地统计。
 // @description:en Skip male matches, rematch and greet new female matches once with “你好呀”. Includes adjustable timing, a compact chat layout, saved replies and local statistics.
 // @author       ZhangNingYA
@@ -139,6 +139,13 @@
     const range = i => (i*2)+'–'+(i*2+2)+' 时';
     $('#hours').innerText = [best ? '女生占比最高：'+range(best.i) : '每时段满 10 次后推荐', ...slots.filter(x=>x.n).map(x=>range(x.i)+'　'+x.f+'/'+x.n+'　'+ratio(x.f,x.n))].join('\n');
   }
+  function syncStats() {
+    stats=read(key+'-stats',stats);
+    report();
+  }
+  addEventListener('storage',event=>{
+    if (event.key===key+'-stats') syncStats();
+  });
   function record(sex, wait) {
     const date = day();
     for (const d of Object.keys(stats)) if (Date.parse(date)-Date.parse(d)>=30*86400000) delete stats[d];
@@ -159,7 +166,7 @@
   function openPanel(open) {
     panel.hidden = !open;
     pill.hidden = open;
-    if (open) report();
+    if (open) syncStats();
   }
   let drag, moved = false;
   pill.onpointerdown = e => {
@@ -441,11 +448,11 @@
     }
     const sex=gender();
     if (!sex) { candidate=''; show('等待对方信息'); return; }
-    if (!ready(sex,sex==='m' ? speeds[options.speed].skip : 800)) return;
     if (!handled) {
       handled=true;
-      record(sex,waitStart ? now-waitStart-(now-stableAt) : null);
+      record(sex,waitStart ? now-waitStart : null);
     }
+    if (!ready(sex,sex==='m' ? speeds[options.speed].skip : 800)) return;
     if (sex==='m') {
       show('准备跳过男生');
       change('skipping');
@@ -464,6 +471,23 @@
     }
   }
   tick();
+  // A short-lived match can end between throttled background timer callbacks.
+  const observer=new MutationObserver(changes=>{
+    if (!leader || paused || masked || (!options.background && document.hidden)) return;
+    const region='.chat-status-container,.chat-bottom-bar';
+    const relevant=changes.some(change=>{
+      const el=change.target.nodeType===1 ? change.target : change.target.parentElement;
+      if (el?.closest(region)) return true;
+      return [...change.addedNodes].some(n=>n.nodeType===1 && (n.matches(region) || n.querySelector(region)));
+    });
+    if (relevant) tick();
+  });
+  observer.observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['class']});
+  document.addEventListener('visibilitychange',()=>{
+    if (!document.hidden) syncStats();
+    tick();
+  });
+  addEventListener('pageshow',()=>{ syncStats(); tick(); });
   // Poll more often only while timing a transition or waiting for confirmation.
   let lastScan=0;
   setInterval(()=>{
