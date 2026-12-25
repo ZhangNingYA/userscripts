@@ -2,10 +2,10 @@
 // @name         叔叔不约 · 自动跳过男生
 // @name:en      Shushubuyue Chat Assistant
 // @namespace    https://scripts.fulafu.com/
-// @version      1.3.0
-// @lastUpdated  2026-12-26 00:35
-// @description  跳过男生并重新匹配，新匹配到女生时自动发送一次「你好呀」。支持可选匹配推送、调速、精简界面、快捷回复与本地统计。
-// @description:en Skip male matches, rematch and greet new female matches once with “你好呀”. Includes optional match notifications, adjustable timing, a compact chat layout, saved replies and local statistics.
+// @version      1.4.0
+// @lastUpdated  2026-12-26 00:40
+// @description  跳过男生并重新匹配，新匹配到女生时自动发送一次「你好呀」。支持零等待跳过、可选匹配推送、精简界面、快捷回复与本地统计。
+// @description:en Skip male matches, rematch and greet new female matches once with “你好呀”. Includes optional match notifications, four speeds including zero delay, a compact chat layout, saved replies and local statistics.
 // @author       ZhangNingYA
 // @homepageURL  https://scripts.fulafu.com/scripts/shushubuyue-skip/
 // @updateURL    https://scripts.fulafu.com/scripts/shushubuyue-skip/shushubuyue-skip.user.js
@@ -31,7 +31,7 @@
   };
   const options = Object.assign({
     clean: true, background: true, greet: true, reconnect: true, verify: true,
-    speed: 1, limit: 30, minutes: 60, phrases: '平时喜欢做什么？\n最近有什么好看的电影吗？'
+    speed: 3, limit: 30, minutes: 60, phrases: '平时喜欢做什么？\n最近有什么好看的电影吗？'
   }, read(key, {}));
   const day = () => new Date().toLocaleDateString('sv-SE');
   const host = document.createElement('div');
@@ -85,6 +85,7 @@
       input[type=checkbox]{width:20px;margin:0;accent-color:#116755}input[type=number]{width:75px}
       .row button{flex:1}
       #speed{gap:4px;padding:4px;border-radius:16px;background:var(--soft)}
+      #speed button{padding-inline:1px;font-size:13px;white-space:nowrap}
       #speed button[aria-pressed=true]{background:var(--accent);color:var(--bg);font-weight:600}
       #timing{font-size:12px;text-align:center}small,#status{display:block;color:var(--muted);font-size:13px;margin:6px 0 12px}
       #stats{background:var(--soft);padding:12px;border-radius:14px;margin:12px 0;white-space:pre-line}
@@ -100,7 +101,7 @@
       <div class="row"><button id="pause"></button><button id="hide">隐藏 · Alt+H</button></div>
       <div id="stats"></div>
       <div class="row" id="speed" role="group" aria-label="匹配速度">
-        <button>标准</button><button>快速</button><button>极速</button>
+        <button>标准</button><button>快速</button><button>极速</button><button>零等待</button>
       </div>
       <small id="timing"></small>
       <details open><summary>快捷回复 · 点击立即发送</summary><div id="replies"></div></details>
@@ -204,15 +205,16 @@
   const speeds = [
     {skip:800, next:1500},
     {skip:350, next:500},
-    {skip:200, next:250}
+    {skip:200, next:250},
+    {skip:0, next:0}
   ];
-  if (!Number.isInteger(options.speed) || !speeds[options.speed]) options.speed=1;
+  if (!Number.isInteger(options.speed) || !speeds[options.speed]) options.speed=3;
   function renderSpeed() {
     const speed=speeds[options.speed];
     [...$('#speed').children].forEach((button,i)=>{
       button.setAttribute('aria-pressed',String(i===options.speed));
     });
-    $('#timing').textContent='跳过前等待 '+speed.skip+' ms · 重匹配前等待 '+speed.next+' ms';
+    $('#timing').textContent=options.speed===3 ? '按钮可用即操作，仍需等待网站响应' : '跳过前等待 '+speed.skip+' ms · 重匹配前等待 '+speed.next+' ms';
   }
   [...$('#speed').children].forEach((button,i)=>{
     button.onclick=()=>{
@@ -437,6 +439,8 @@
     if (id!==candidate) { candidate=id; stableAt=Date.now(); }
     return Date.now()-stableAt>=delay;
   }
+  const enabled=el=>el && !el.matches(':disabled,[disabled],[aria-disabled="true"],.disabled') &&
+    getComputedStyle(el).pointerEvents!=='none';
   function tick() {
     const active=route();
     host.hidden=!active && !masked;
@@ -474,7 +478,7 @@
     if (modal) {
       if (phase==='skipping' && now<confirmUntil && modal.innerText.includes('确定要结束当前聊天吗') && gender()==='m') {
         const ok=modal.querySelector('.uni-modal__btn_primary') || action(modal,'确认离开');
-        if (ok && ok.textContent.trim()==='确认离开') { confirmUntil=0; ok.click(); }
+        if (enabled(ok) && ok.textContent.trim()==='确认离开') { confirmUntil=0; ok.click(); }
       }
       return;
     }
@@ -492,7 +496,7 @@
       }
       if (checkLimit()) return;
       show(left?'对方已离开，准备退出':'准备匹配');
-      if (!ready(left?'exit':'start',speeds[options.speed].next)) return;
+      if (!enabled(left || next) || !ready(left?'exit':'start',speeds[options.speed].next)) return;
       if (left) { change('exiting'); left.click(); }
       else { reset(); change('starting'); waitStart=now; next.click(); }
       return;
@@ -521,6 +525,7 @@
     }
     if (!ready(sex,sex==='m' ? speeds[options.speed].skip : 800)) return;
     if (sex==='m') {
+      if (!enabled(leave)) return;
       show('准备跳过男生');
       change('skipping');
       confirmUntil=now+6000;
@@ -542,15 +547,15 @@
   // A short-lived match can end between throttled background timer callbacks.
   const observer=new MutationObserver(changes=>{
     if (!leader || paused || masked || (!options.background && document.hidden)) return;
-    const region='.chat-status-container,.chat-bottom-bar';
+    const region='.chat-status-container,.chat-bottom-bar,uni-modal,.uni-modal,[role="dialog"]';
     const relevant=changes.some(change=>{
       const el=change.target.nodeType===1 ? change.target : change.target.parentElement;
       if (el?.closest(region)) return true;
-      return [...change.addedNodes].some(n=>n.nodeType===1 && (n.matches(region) || n.querySelector(region)));
+      return [...change.addedNodes,...change.removedNodes].some(n=>n.nodeType===1 && (n.matches(region) || n.querySelector(region)));
     });
     if (relevant) tick();
   });
-  observer.observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['class']});
+  observer.observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['class','disabled','aria-disabled','hidden','style']});
   document.addEventListener('visibilitychange',()=>{
     if (!document.hidden) syncStats();
     tick();
