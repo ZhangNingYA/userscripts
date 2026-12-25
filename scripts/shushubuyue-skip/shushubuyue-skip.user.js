@@ -2,10 +2,10 @@
 // @name         叔叔不约 · 自动跳过男生
 // @name:en      Shushubuyue Chat Assistant
 // @namespace    https://scripts.fulafu.com/
-// @version      1.4.1
-// @lastUpdated  2026-12-26 01:08
-// @description  跳过男生并重新匹配，新匹配到女生时自动发送一次「你好呀」。支持立即重匹配、可选匹配推送、精简界面、快捷回复与本地统计。
-// @description:en Skip male matches, rematch and greet new female matches once with “你好呀”. Includes optional match notifications, four speeds including instant rematching, a compact chat layout, saved replies and local statistics.
+// @version      1.5.0
+// @lastUpdated  2026-12-26 01:25
+// @description  跳过男生并重新匹配，新匹配到女生时自动发送一次「你好呀」。支持不限次数和时长的后台匹配、零等待跳过、可选匹配推送、精简界面、快捷回复与本地统计。
+// @description:en Skip male matches, rematch and greet new female matches once with “你好呀”. Includes continuous background matching, optional match notifications, four speeds including zero delay, a compact chat layout, saved replies and local statistics.
 // @author       ZhangNingYA
 // @homepageURL  https://scripts.fulafu.com/scripts/shushubuyue-skip/
 // @updateURL    https://scripts.fulafu.com/scripts/shushubuyue-skip/shushubuyue-skip.user.js
@@ -31,8 +31,10 @@
   };
   const options = Object.assign({
     clean: true, background: true, greet: true, reconnect: true, verify: true,
-    speed: 3, limit: 30, minutes: 60, phrases: '平时喜欢做什么？\n最近有什么好看的电影吗？'
+    speed: 3, phrases: '平时喜欢做什么？\n最近有什么好看的电影吗？'
   }, read(key, {}));
+  delete options.limit;
+  delete options.minutes;
   const day = () => new Date().toLocaleDateString('sv-SE');
   const host = document.createElement('div');
   host.id = 'ssby-tools';
@@ -82,7 +84,7 @@
         box-shadow:0 10px 48px #0b302842;border:1px solid var(--soft);border-radius:22px}
       header,label,.row{display:flex;align-items:center;justify-content:space-between;gap:8px}
       header b{font-size:18px}label,summary{min-height:44px;cursor:pointer}
-      input[type=checkbox]{width:20px;margin:0;accent-color:#116755}input[type=number]{width:75px}
+      input[type=checkbox]{width:20px;margin:0;accent-color:#116755}
       .row button{flex:1}
       #speed{gap:4px;padding:4px;border-radius:16px;background:var(--soft)}
       #speed button{padding-inline:1px;font-size:13px;white-space:nowrap}
@@ -97,11 +99,11 @@
     <button id="pill" title="点击打开，拖动调整位置"></button>
     <section id="panel" hidden>
       <header><b>聊天助手</b><button id="close">收起</button></header>
-      <div id="status"></div><small id="last" hidden></small>
+      <div id="status"></div>
       <div class="row"><button id="pause"></button><button id="hide">隐藏 · Alt+H</button></div>
       <div id="stats"></div>
       <div class="row" id="speed" role="group" aria-label="匹配速度">
-        <button>标准</button><button>快速</button><button>极速</button><button>秒重匹配</button>
+        <button>标准</button><button>快速</button><button>极速</button><button>零等待</button>
       </div>
       <small id="timing"></small>
       <details open><summary>快捷回复 · 点击立即发送</summary><div id="replies"></div></details>
@@ -111,11 +113,9 @@
         <div id="delivery" role="status"></div>
       </details>
       <details><summary>匹配与外观</summary>
-        ${Object.entries({clean:'精简聊天界面',greet:'新匹配女生时发送「你好呀」',reconnect:'对方离开后重新匹配',background:'后台继续匹配',verify:'验证时更改标签页标题'}).map(([k,v])=>'<label>'+v+'<input type="checkbox" data-opt="'+k+'"></label>').join('')}
+        ${Object.entries({clean:'精简聊天界面',greet:'新匹配女生时发送「你好呀」',reconnect:'对方离开后重新匹配',background:'后台和锁屏时继续匹配',verify:'验证时更改标签页标题'}).map(([k,v])=>'<label>'+v+'<input type="checkbox" data-opt="'+k+'"></label>').join('')}
         <small>请关闭网站自带的自动首句，避免抢发。后台速度受浏览器限制。</small>
-        <label>每轮匹配上限<input type="number" min="1" max="500" data-opt="limit"></label>
-        <label>每轮分钟上限<input type="number" min="1" max="720" data-opt="minutes"></label>
-        <small>达到任一上限后暂停，恢复时重新计数。</small>
+        <small>循环匹配不限次数和时间。锁屏时保持电脑唤醒和浏览器运行。系统睡眠、标签页冻结期间无法执行。</small>
         <textarea aria-label="快捷回复，每行一句" rows="4" maxlength="1200"></textarea>
         <button id="save">保存回复 · 每行一句</button>
       </details>
@@ -128,7 +128,7 @@
   const pill = $('#pill'), panel = $('#panel');
   let paused = read('ssby-skip-paused', 0) === 1;
   let leader = false, release, requesting = false, masked = false;
-  let started = Date.now(), total = 0, status = '', previousTitle;
+  let total = 0, status = '', previousTitle;
   let stats = read(key + '-stats', {});
   function report() {
     const today = Object.values(stats[day()] || {});
@@ -206,7 +206,7 @@
     {skip:800, next:1500},
     {skip:350, next:500},
     {skip:200, next:250},
-    {skip:200, next:0}
+    {skip:0, next:0}
   ];
   if (!Number.isInteger(options.speed) || !speeds[options.speed]) options.speed=3;
   function renderSpeed() {
@@ -214,7 +214,7 @@
     [...$('#speed').children].forEach((button,i)=>{
       button.setAttribute('aria-pressed',String(i===options.speed));
     });
-    $('#timing').textContent='跳过前等待 '+speed.skip+' ms · 重匹配前等待 '+speed.next+' ms';
+    $('#timing').textContent=options.speed===3 ? '按钮可用即操作，仍需等待网站响应' : '跳过前等待 '+speed.skip+' ms · 重匹配前等待 '+speed.next+' ms';
   }
   [...$('#speed').children].forEach((button,i)=>{
     button.onclick=()=>{
@@ -227,11 +227,9 @@
   renderSpeed();
   for (const input of root.querySelectorAll('[data-opt]')) {
     const k = input.dataset.opt;
-    const check = input.type === 'checkbox';
-    input[check?'checked':'value'] = options[k];
+    input.checked = options[k];
     input.onchange = () => {
-      options[k] = check ? input.checked : Math.min(+input.max, Math.max(1,Math.floor(+input.value)));
-      if (!check) input.value = options[k];
+      options[k] = input.checked;
       save(key,options);
       tick();
     };
@@ -331,37 +329,18 @@
   const captcha = () => [...document.querySelectorAll('.tencent-captcha-dy__content,iframe[src*="captcha"],.uni-modal,uni-modal,[role="dialog"]')]
     .some(el=>onscreen(el) && (el.matches('iframe,.tencent-captcha-dy__content') || /验证|拼图/.test(el.innerText)));
   const route = () => /^#\/chat(?:[/?]|$)/.test(location.hash);
-  function partnerField() {
+  function gender() {
     const labels = [...document.querySelectorAll('.chat-status-container .status-dot')]
       .map(dot=>dot.nextElementSibling)
       .filter(el=>visible(el) && /^对方信息[:：]$/.test(el.textContent.trim()));
     const label = labels.length===1 && labels[0];
     const info = label?.nextElementSibling;
-    return visible(info) ? info : null;
-  }
-  function gender() {
-    const info=partnerField();
-    if (!info) return '';
+    if (!visible(info)) return '';
     const match = info.textContent.trim().match(/^([男女])生(?:\s|$|\d)/);
     return match ? (match[1]==='男'?'m':'f') : '';
   }
-  // A rematch can render its controls before replacing the previous partner label.
-  let oldField=null, oldText='', sawFemale=false;
-  function rememberPartner() {
-    oldField=partnerField();
-    oldText=oldField?.textContent.trim() || '';
-  }
-  function previousLabel() {
-    if (!oldField) return false;
-    if (oldField===partnerField() && oldText && oldField.textContent.trim()===oldText) return true;
-    oldField=null;
-    return false;
-  }
-  function lastAction(reason) {
-    $('#last').hidden=false;
-    $('#last').textContent=new Date().toLocaleTimeString()+' · '+reason;
-  }
   let phase='idle', since=0, waitStart=0, fresh=false, handled=false, sent=false;
+  let lastReconnect=0;
   let sending=false, blocked=false, confirmUntil=0, candidate='', stableAt=0;
   function change(next) {
     phase=next;
@@ -400,7 +379,7 @@
     paused=value;
     save('ssby-skip-paused',value?1:0);
     relinquish();
-    if (!value) { started=Date.now(); total=0; }
+    if (!value) total=0;
     show(reason);
   }
   $('#pause').onclick=()=>pause(!paused,paused?'准备匹配':'已手动暂停');
@@ -423,7 +402,7 @@
     if (!leader || !e.isTrusted || !e.target.closest?.('.chat-bottom-bar')) return;
     const t=e.target.closest('.leave-btn,.cancel-btn')?.textContent.trim() || e.target.textContent.trim();
     if (t==='取消匹配' || t==='离开' || t==='离开聊天') pause(true,'手动离开，已暂停');
-    else if (/^(重新|开始)匹配$/.test(t)) { rememberPartner(); waiting(); }
+    else if (/^(重新|开始)匹配$/.test(t)) waiting();
   },true);
   const hasMessages = () => !!document.querySelector('.messages-container :is(.self-message-bubble,.partner-message-bubble,.chat-sticker-message)');
   async function send(text,auto) {
@@ -449,11 +428,6 @@
       button.click();
       openPanel(false);
     } finally { sending=false; }
-  }
-  function checkLimit() {
-    if (total<options.limit && Date.now()-started<options.minutes*60000) return false;
-    pause(true,'已达到本轮上限，点击恢复开启新一轮');
-    return true;
   }
   function ready(id,delay) {
     if (id!==candidate) { candidate=id; stableAt=Date.now(); }
@@ -490,23 +464,29 @@
     if (!leader) { claim(); show('等待取得当前网站的标签页控制权'); return; }
     const area=bar();
     const now=Date.now();
-    if (phase==='waiting' && now-started>=options.minutes*60000) {
-      pause(true,'已达到时长上限，自动操作已暂停');
-      return;
-    }
-    if (phase==='starting' || phase==='waiting') previousLabel();
     const modal=one('uni-modal') || one('.uni-modal') || one('[role="dialog"]');
     if (modal) {
-      if (phase==='skipping' && now<confirmUntil && modal.innerText.includes('确定要结束当前聊天吗') && gender()==='m' && !sawFemale && !previousLabel()) {
+      if (options.reconnect && options.background && /连接已断开|与服务器的连接已断开/.test(modal.innerText) &&
+          /点击确认以重新(匹配|连接)继续聊天/.test(modal.innerText) &&
+          !modal.innerText.includes('多开') && now-lastReconnect>30000) {
+        const retry=modal.querySelector('.uni-modal__btn_primary');
+        if (enabled(retry) && /^(确定|确认)$/.test(retry.textContent.trim())) {
+          lastReconnect=now;
+          show('连接中断，正在重新连接');
+          retry.click();
+        }
+        return;
+      }
+      if (phase==='skipping' && now<confirmUntil && modal.innerText.includes('确定要结束当前聊天吗') && gender()==='m') {
         const ok=modal.querySelector('.uni-modal__btn_primary') || action(modal,'确认离开');
-        if (enabled(ok) && ok.textContent.trim()==='确认离开') { confirmUntil=0; lastAction('脚本确认离开 · 男生'); ok.click(); }
+        if (enabled(ok) && ok.textContent.trim()==='确认离开') { confirmUntil=0; ok.click(); }
       }
       return;
     }
     if (!area) { candidate=''; show('等待聊天页面'); return; }
     const left=one('.partner-left-controls > uni-view',area) || action(area,'离开聊天');
     const next=one('.rematch-btn',area) || action(area,'重新匹配') || action(area,'开始匹配')?.closest('uni-view,button');
-    if ((left || next) && !one('.leave-btn',area)) {
+    if (left || next) {
       if (phase==='starting' || (phase==='exiting' && left)) {
         if (now-since>15000) pause(true,'操作未生效，请检查页面后恢复');
         return;
@@ -515,11 +495,10 @@
           (left || phase==='paired' || area.classList.contains('chat-ended'))) {
         pause(true,'会话已结束'); return;
       }
-      if (checkLimit()) return;
       show(left?'对方已离开，准备退出':'准备匹配');
       if (!enabled(left || next) || !ready(left?'exit':'start',speeds[options.speed].next)) return;
-      if (left) { lastAction('对方已离开 · 自动重匹配'); change('exiting'); left.click(); }
-      else { rememberPartner(); reset(); change('starting'); waitStart=now; next.click(); }
+      if (left) { change('exiting'); left.click(); }
+      else { reset(); change('starting'); waitStart=now; next.click(); }
       return;
     }
     if (action(area,'取消匹配') || area.innerText.includes('正在寻找聊天对象')) {
@@ -536,22 +515,17 @@
     if (phase!=='paired') {
       fresh=phase==='starting' || (phase==='waiting' && fresh);
       change('paired');
-      handled=sent=notified=sawFemale=false;
+      handled=sent=notified=false;
     }
-    if (previousLabel()) { candidate=''; show('等待本次对方信息刷新'); return; }
     const sex=gender();
     if (!sex) { candidate=''; show('等待对方信息'); return; }
-    if (sex==='f') sawFemale=true;
-    if (sex==='m' && sawFemale) { show('对方信息发生变化，保留聊天'); return; }
-    const stable=ready(sex,sex==='m' ? speeds[options.speed].skip : 800);
-    if (sex==='m' && !stable) { show('核对本次对方信息'); return; }
     if (!handled) {
       handled=true;
-      record(sex,waitStart ? stableAt-waitStart : null);
+      record(sex,waitStart ? now-waitStart : null);
     }
-    if (!stable) return;
+    if (!ready(sex,sex==='m' ? speeds[options.speed].skip : 800)) return;
     if (sex==='m') {
-      if (!enabled(leave) || gender()!=='m') return;
+      if (!enabled(leave)) return;
       show('准备跳过男生');
       change('skipping');
       confirmUntil=now+6000;
@@ -582,15 +556,33 @@
     if (relevant) tick();
   });
   observer.observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['class','disabled','aria-disabled','hidden','style']});
-  document.addEventListener('visibilitychange',()=>{
-    if (!document.hidden) syncStats();
+  // Hidden tabs may have their timers suspended while the site is still open.
+  let lastTick=Date.now();
+  function resumeMatching() {
+    if (leader && !paused && options.background) {
+      if (phase==='starting' || phase==='skipping' || phase==='exiting') since=Date.now();
+      if (phase==='skipping' && confirmUntil) confirmUntil=Date.now()+6000;
+    }
+    lastTick=Date.now();
+    syncStats();
     tick();
+  }
+  document.addEventListener('resume',resumeMatching);
+  addEventListener('online',resumeMatching);
+  document.addEventListener('visibilitychange',()=>{
+    if (!document.hidden) resumeMatching();
+    else tick();
   });
-  addEventListener('pageshow',()=>{ syncStats(); tick(); });
+  addEventListener('pageshow',resumeMatching);
   // Poll more often only while timing a transition or waiting for confirmation.
   let lastScan=0;
   setInterval(()=>{
     const now=Date.now();
+    if (now-lastTick>10000 && options.background) {
+      resumeMatching();
+      return;
+    }
+    lastTick=now;
     const fast=leader && !paused && !masked && !blocked &&
       (phase==='skipping' || phase==='starting' || phase==='exiting' ||
        (candidate && (candidate!=='f' || !sent)));
