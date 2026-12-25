@@ -2,10 +2,10 @@
 // @name         叔叔不约 · 自动跳过男生
 // @name:en      Shushubuyue Chat Assistant
 // @namespace    https://scripts.fulafu.com/
-// @version      1.1.1
-// @lastUpdated  2026-12-26 00:18
-// @description  跳过男生并重新匹配，新匹配到女生时自动发送一次「你好呀」。支持精简界面、快捷回复与本地统计。
-// @description:en Skip male matches, rematch and greet new female matches once with “你好呀”. Includes a compact chat layout, saved replies and local statistics.
+// @version      1.2.0
+// @lastUpdated  2026-12-26 00:28
+// @description  跳过男生并重新匹配，新匹配到女生时自动发送一次「你好呀」。支持调速、精简界面、快捷回复与本地统计。
+// @description:en Skip male matches, rematch and greet new female matches once with “你好呀”. Includes adjustable timing, a compact chat layout, saved replies and local statistics.
 // @author       ZhangNingYA
 // @homepageURL  https://scripts.fulafu.com/scripts/shushubuyue-skip/
 // @updateURL    https://scripts.fulafu.com/scripts/shushubuyue-skip/shushubuyue-skip.user.js
@@ -28,7 +28,7 @@
   };
   const options = Object.assign({
     clean: true, background: true, greet: true, reconnect: true, verify: true,
-    limit: 30, minutes: 60, phrases: '平时喜欢做什么？\n最近有什么好看的电影吗？'
+    speed: 1, limit: 30, minutes: 60, phrases: '平时喜欢做什么？\n最近有什么好看的电影吗？'
   }, read(key, {}));
   const day = () => new Date().toLocaleDateString('sv-SE');
   const host = document.createElement('div');
@@ -80,7 +80,10 @@
       header,label,.row{display:flex;align-items:center;justify-content:space-between;gap:8px}
       header b{font-size:18px}label,summary{min-height:44px;cursor:pointer}
       input[type=checkbox]{width:20px;margin:0;accent-color:#116755}input[type=number]{width:75px}
-      .row button{flex:1}small,#status{display:block;color:var(--muted);font-size:13px;margin:6px 0 12px}
+      .row button{flex:1}
+      #speed{gap:4px;padding:4px;border-radius:16px;background:var(--soft)}
+      #speed button[aria-pressed=true]{background:var(--accent);color:var(--bg);font-weight:600}
+      #timing{font-size:12px;text-align:center}small,#status{display:block;color:var(--muted);font-size:13px;margin:6px 0 12px}
       #stats{background:var(--soft);padding:12px;border-radius:14px;margin:12px 0;white-space:pre-line}
       details{border-top:1px solid var(--soft);margin-top:10px}
       summary{font-weight:600;line-height:44px;color:var(--accent)}
@@ -93,6 +96,10 @@
       <div id="status"></div>
       <div class="row"><button id="pause"></button><button id="hide">隐藏 · Alt+H</button></div>
       <div id="stats"></div>
+      <div class="row" id="speed" role="group" aria-label="匹配速度">
+        <button>标准</button><button>快速</button><button>极速</button>
+      </div>
+      <small id="timing"></small>
       <details open><summary>快捷回复 · 点击立即发送</summary><div id="replies"></div></details>
       <details><summary>匹配与外观</summary>
         ${Object.entries({clean:'精简聊天界面',greet:'新匹配女生时发送「你好呀」',reconnect:'对方离开后重新匹配',background:'后台继续匹配',verify:'验证时更改标签页标题'}).map(([k,v])=>'<label>'+v+'<input type="checkbox" data-opt="'+k+'"></label>').join('')}
@@ -179,6 +186,28 @@
   pill.onclick = e => { if (!moved || !e.detail) openPanel(true); moved=false; };
   $('#close').onclick = () => openPanel(false);
   addEventListener('resize',()=>{ if (!pill.hidden && host.style.left) place(host.offsetLeft,host.offsetTop); });
+  const speeds = [
+    {skip:800, next:1500},
+    {skip:350, next:500},
+    {skip:200, next:250}
+  ];
+  if (!Number.isInteger(options.speed) || !speeds[options.speed]) options.speed=1;
+  function renderSpeed() {
+    const speed=speeds[options.speed];
+    [...$('#speed').children].forEach((button,i)=>{
+      button.setAttribute('aria-pressed',String(i===options.speed));
+    });
+    $('#timing').textContent='跳过前等待 '+speed.skip+' ms · 重匹配前等待 '+speed.next+' ms';
+  }
+  [...$('#speed').children].forEach((button,i)=>{
+    button.onclick=()=>{
+      options.speed=i;
+      save(key,options);
+      renderSpeed();
+      tick();
+    };
+  });
+  renderSpeed();
   for (const input of root.querySelectorAll('[data-opt]')) {
     const k = input.dataset.opt;
     const check = input.type === 'checkbox';
@@ -389,7 +418,7 @@
       }
       if (checkLimit()) return;
       show(left?'对方已离开，准备退出':'准备匹配');
-      if (!ready(left?'exit':'start',1500)) return;
+      if (!ready(left?'exit':'start',speeds[options.speed].next)) return;
       if (left) { change('exiting'); left.click(); }
       else { reset(); change('starting'); waitStart=now; next.click(); }
       return;
@@ -412,7 +441,7 @@
     }
     const sex=gender();
     if (!sex) { candidate=''; show('等待对方信息'); return; }
-    if (!ready(sex,800)) return;
+    if (!ready(sex,sex==='m' ? speeds[options.speed].skip : 800)) return;
     if (!handled) {
       handled=true;
       record(sex,waitStart ? now-waitStart-(now-stableAt) : null);
@@ -435,5 +464,15 @@
     }
   }
   tick();
-  setInterval(tick,450);
+  // Poll more often only while timing a transition or waiting for confirmation.
+  let lastScan=0;
+  setInterval(()=>{
+    const now=Date.now();
+    const fast=leader && !paused && !masked && !blocked &&
+      (phase==='skipping' || phase==='starting' || phase==='exiting' ||
+       (candidate && (candidate!=='f' || !sent)));
+    if (now-lastScan < (fast ? 45 : 240)) return;
+    lastScan=now;
+    tick();
+  },50);
 })();
