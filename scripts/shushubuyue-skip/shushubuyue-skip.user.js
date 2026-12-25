@@ -2,10 +2,10 @@
 // @name         叔叔不约 · 自动跳过男生
 // @name:en      Shushubuyue Chat Assistant
 // @namespace    https://scripts.fulafu.com/
-// @version      1.4.0
-// @lastUpdated  2026-12-26 00:40
-// @description  跳过男生并重新匹配，新匹配到女生时自动发送一次「你好呀」。支持零等待跳过、可选匹配推送、精简界面、快捷回复与本地统计。
-// @description:en Skip male matches, rematch and greet new female matches once with “你好呀”. Includes optional match notifications, four speeds including zero delay, a compact chat layout, saved replies and local statistics.
+// @version      1.4.1
+// @lastUpdated  2026-12-26 01:08
+// @description  跳过男生并重新匹配，新匹配到女生时自动发送一次「你好呀」。支持立即重匹配、可选匹配推送、精简界面、快捷回复与本地统计。
+// @description:en Skip male matches, rematch and greet new female matches once with “你好呀”. Includes optional match notifications, four speeds including instant rematching, a compact chat layout, saved replies and local statistics.
 // @author       ZhangNingYA
 // @homepageURL  https://scripts.fulafu.com/scripts/shushubuyue-skip/
 // @updateURL    https://scripts.fulafu.com/scripts/shushubuyue-skip/shushubuyue-skip.user.js
@@ -97,11 +97,11 @@
     <button id="pill" title="点击打开，拖动调整位置"></button>
     <section id="panel" hidden>
       <header><b>聊天助手</b><button id="close">收起</button></header>
-      <div id="status"></div>
+      <div id="status"></div><small id="last" hidden></small>
       <div class="row"><button id="pause"></button><button id="hide">隐藏 · Alt+H</button></div>
       <div id="stats"></div>
       <div class="row" id="speed" role="group" aria-label="匹配速度">
-        <button>标准</button><button>快速</button><button>极速</button><button>零等待</button>
+        <button>标准</button><button>快速</button><button>极速</button><button>秒重匹配</button>
       </div>
       <small id="timing"></small>
       <details open><summary>快捷回复 · 点击立即发送</summary><div id="replies"></div></details>
@@ -206,7 +206,7 @@
     {skip:800, next:1500},
     {skip:350, next:500},
     {skip:200, next:250},
-    {skip:0, next:0}
+    {skip:200, next:0}
   ];
   if (!Number.isInteger(options.speed) || !speeds[options.speed]) options.speed=3;
   function renderSpeed() {
@@ -214,7 +214,7 @@
     [...$('#speed').children].forEach((button,i)=>{
       button.setAttribute('aria-pressed',String(i===options.speed));
     });
-    $('#timing').textContent=options.speed===3 ? '按钮可用即操作，仍需等待网站响应' : '跳过前等待 '+speed.skip+' ms · 重匹配前等待 '+speed.next+' ms';
+    $('#timing').textContent='跳过前等待 '+speed.skip+' ms · 重匹配前等待 '+speed.next+' ms';
   }
   [...$('#speed').children].forEach((button,i)=>{
     button.onclick=()=>{
@@ -331,15 +331,35 @@
   const captcha = () => [...document.querySelectorAll('.tencent-captcha-dy__content,iframe[src*="captcha"],.uni-modal,uni-modal,[role="dialog"]')]
     .some(el=>onscreen(el) && (el.matches('iframe,.tencent-captcha-dy__content') || /验证|拼图/.test(el.innerText)));
   const route = () => /^#\/chat(?:[/?]|$)/.test(location.hash);
-  function gender() {
+  function partnerField() {
     const labels = [...document.querySelectorAll('.chat-status-container .status-dot')]
       .map(dot=>dot.nextElementSibling)
       .filter(el=>visible(el) && /^对方信息[:：]$/.test(el.textContent.trim()));
     const label = labels.length===1 && labels[0];
     const info = label?.nextElementSibling;
-    if (!visible(info)) return '';
+    return visible(info) ? info : null;
+  }
+  function gender() {
+    const info=partnerField();
+    if (!info) return '';
     const match = info.textContent.trim().match(/^([男女])生(?:\s|$|\d)/);
     return match ? (match[1]==='男'?'m':'f') : '';
+  }
+  // A rematch can render its controls before replacing the previous partner label.
+  let oldField=null, oldText='', sawFemale=false;
+  function rememberPartner() {
+    oldField=partnerField();
+    oldText=oldField?.textContent.trim() || '';
+  }
+  function previousLabel() {
+    if (!oldField) return false;
+    if (oldField===partnerField() && oldText && oldField.textContent.trim()===oldText) return true;
+    oldField=null;
+    return false;
+  }
+  function lastAction(reason) {
+    $('#last').hidden=false;
+    $('#last').textContent=new Date().toLocaleTimeString()+' · '+reason;
   }
   let phase='idle', since=0, waitStart=0, fresh=false, handled=false, sent=false;
   let sending=false, blocked=false, confirmUntil=0, candidate='', stableAt=0;
@@ -403,7 +423,7 @@
     if (!leader || !e.isTrusted || !e.target.closest?.('.chat-bottom-bar')) return;
     const t=e.target.closest('.leave-btn,.cancel-btn')?.textContent.trim() || e.target.textContent.trim();
     if (t==='取消匹配' || t==='离开' || t==='离开聊天') pause(true,'手动离开，已暂停');
-    else if (/^(重新|开始)匹配$/.test(t)) waiting();
+    else if (/^(重新|开始)匹配$/.test(t)) { rememberPartner(); waiting(); }
   },true);
   const hasMessages = () => !!document.querySelector('.messages-container :is(.self-message-bubble,.partner-message-bubble,.chat-sticker-message)');
   async function send(text,auto) {
@@ -474,18 +494,19 @@
       pause(true,'已达到时长上限，自动操作已暂停');
       return;
     }
+    if (phase==='starting' || phase==='waiting') previousLabel();
     const modal=one('uni-modal') || one('.uni-modal') || one('[role="dialog"]');
     if (modal) {
-      if (phase==='skipping' && now<confirmUntil && modal.innerText.includes('确定要结束当前聊天吗') && gender()==='m') {
+      if (phase==='skipping' && now<confirmUntil && modal.innerText.includes('确定要结束当前聊天吗') && gender()==='m' && !sawFemale && !previousLabel()) {
         const ok=modal.querySelector('.uni-modal__btn_primary') || action(modal,'确认离开');
-        if (enabled(ok) && ok.textContent.trim()==='确认离开') { confirmUntil=0; ok.click(); }
+        if (enabled(ok) && ok.textContent.trim()==='确认离开') { confirmUntil=0; lastAction('脚本确认离开 · 男生'); ok.click(); }
       }
       return;
     }
     if (!area) { candidate=''; show('等待聊天页面'); return; }
     const left=one('.partner-left-controls > uni-view',area) || action(area,'离开聊天');
     const next=one('.rematch-btn',area) || action(area,'重新匹配') || action(area,'开始匹配')?.closest('uni-view,button');
-    if (left || next) {
+    if ((left || next) && !one('.leave-btn',area)) {
       if (phase==='starting' || (phase==='exiting' && left)) {
         if (now-since>15000) pause(true,'操作未生效，请检查页面后恢复');
         return;
@@ -497,8 +518,8 @@
       if (checkLimit()) return;
       show(left?'对方已离开，准备退出':'准备匹配');
       if (!enabled(left || next) || !ready(left?'exit':'start',speeds[options.speed].next)) return;
-      if (left) { change('exiting'); left.click(); }
-      else { reset(); change('starting'); waitStart=now; next.click(); }
+      if (left) { lastAction('对方已离开 · 自动重匹配'); change('exiting'); left.click(); }
+      else { rememberPartner(); reset(); change('starting'); waitStart=now; next.click(); }
       return;
     }
     if (action(area,'取消匹配') || area.innerText.includes('正在寻找聊天对象')) {
@@ -515,17 +536,22 @@
     if (phase!=='paired') {
       fresh=phase==='starting' || (phase==='waiting' && fresh);
       change('paired');
-      handled=sent=notified=false;
+      handled=sent=notified=sawFemale=false;
     }
+    if (previousLabel()) { candidate=''; show('等待本次对方信息刷新'); return; }
     const sex=gender();
     if (!sex) { candidate=''; show('等待对方信息'); return; }
+    if (sex==='f') sawFemale=true;
+    if (sex==='m' && sawFemale) { show('对方信息发生变化，保留聊天'); return; }
+    const stable=ready(sex,sex==='m' ? speeds[options.speed].skip : 800);
+    if (sex==='m' && !stable) { show('核对本次对方信息'); return; }
     if (!handled) {
       handled=true;
-      record(sex,waitStart ? now-waitStart : null);
+      record(sex,waitStart ? stableAt-waitStart : null);
     }
-    if (!ready(sex,sex==='m' ? speeds[options.speed].skip : 800)) return;
+    if (!stable) return;
     if (sex==='m') {
-      if (!enabled(leave)) return;
+      if (!enabled(leave) || gender()!=='m') return;
       show('准备跳过男生');
       change('skipping');
       confirmUntil=now+6000;
