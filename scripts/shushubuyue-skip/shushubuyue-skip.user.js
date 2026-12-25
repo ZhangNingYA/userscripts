@@ -1,11 +1,11 @@
 // ==UserScript==
 // @name         叔叔不约 · 自动跳过男生
-// @name:en      Shushubuyue Chat Filter
+// @name:en      Shushubuyue Chat Assistant
 // @namespace    https://scripts.fulafu.com/
-// @version      1.0.1
-// @lastUpdated  2026-12-25 23:59
-// @description  仅在对方信息标明男生时自动点击离开，支持暂停和本页计数。
-// @description:en Automatically leave chats labeled male in the partner panel. Includes a pause switch and a per-tab counter.
+// @version      1.1.0
+// @lastUpdated  2026-12-26 00:11
+// @description  跳过男生并重新匹配，新匹配到女生时自动发送一次「你好呀」。支持精简界面、快捷回复与本地统计。
+// @description:en Skip male matches, rematch and greet new female matches once with “你好呀”. Includes a compact chat layout, saved replies and local statistics.
 // @author       ZhangNingYA
 // @homepageURL  https://scripts.fulafu.com/scripts/shushubuyue-skip/
 // @updateURL    https://scripts.fulafu.com/scripts/shushubuyue-skip/shushubuyue-skip.user.js
@@ -19,63 +19,408 @@
 
 (() => {
   'use strict';
-  const key = 'ssby-skip-paused';
-  const toggle = document.createElement('button');
-  toggle.type = 'button';
-  toggle.style.cssText = 'position:fixed;right:6px;top:32%;z-index:999;padding:0 10px;min-height:44px;border:0;border-radius:22px;background:#115e59;color:white;font:13px sans-serif;cursor:pointer;touch-action:manipulation';
-  let paused = false;
-  try { paused = localStorage.getItem(key) === '1'; } catch {}
-  let count = 0;
-  let candidate;
-  let clicked;
-  let since = 0;
-
-  function render() {
-    toggle.textContent = (paused ? '已暂停' : '跳过男生') + ' · ' + count;
-    toggle.style.background = paused ? '#475569' : '#115e59';
-    toggle.setAttribute('aria-pressed', String(!paused));
-  }
-
-  toggle.onclick = () => {
-    paused = !paused;
-    candidate = null;
-    try { localStorage.setItem(key, paused ? '1' : '0'); } catch {}
-    render();
+  const key = 'ssby-assistant-v1';
+  const read = (name, fallback) => {
+    try { return JSON.parse(localStorage.getItem(name)) ?? fallback; } catch { return fallback; }
   };
-
-  function scan() {
-    const chat = /^#\/chat(?:[/?]|$)/.test(location.hash);
-    toggle.hidden = !chat;
-    if (!chat || paused || document.hidden || document.body.innerText.includes('拖动下方拼图')) {
-      candidate = null;
-      return;
+  const save = (name, data) => {
+    try { localStorage.setItem(name, JSON.stringify(data)); } catch { /* Session only */ }
+  };
+  const options = Object.assign({
+    clean: true, background: true, greet: true, reconnect: true, verify: true,
+    limit: 30, minutes: 60, phrases: '平时喜欢做什么？\n最近有什么好看的电影吗？'
+  }, read(key, {}));
+  const day = () => new Date().toLocaleDateString('sv-SE');
+  const host = document.createElement('div');
+  host.id = 'ssby-tools';
+  const root = host.attachShadow({mode:'open'});
+  const $ = selector => root.querySelector(selector);
+  const style = document.createElement('style');
+  style.textContent = `
+    html.ssby-clean .chat-container, html.ssby-clean .chat-bottom-bar .message-controls-wrapper {
+      box-sizing:border-box;max-width:820px;width:100%;margin-inline:auto}
+    html.ssby-clean .chat-container {padding-inline:clamp(0px,1vw,12px)}
+    html.ssby-clean .messages-container {padding-block:4px 14px}
+    html.ssby-clean .chat-status-container>uni-view {border-radius:14px}
+    html.ssby-clean .chat-bottom-bar .leave-btn {background:transparent!important;color:#bd4141!important}
+    html.ssby-clean .leave-btn .text-white {color:inherit!important}
+    @media (max-width:560px) {
+      html.ssby-clean .chat-container {padding-inline:0}
+      html.ssby-clean .chat-bottom-bar textarea {padding-inline:4px}
     }
-    const visible = el => el.getClientRects().length && getComputedStyle(el).visibility === 'visible';
-    const dots = [...document.querySelectorAll('.status-dot')].filter(visible);
-    const buttons = [...document.querySelectorAll('.leave-btn')].filter(visible);
-    const label = dots.length === 1 && dots[0].nextElementSibling;
-    const info = label && /^对方信息[:：]$/.test(label.textContent.trim()) && label.nextElementSibling;
-    const leave = buttons.length === 1 && buttons[0];
-    if (!info || !leave || leave.textContent.trim() !== '离开' ||
-        !/^男生(?:\s|$|\d)/.test(info.textContent.trim())) {
-      clicked = candidate = null;
-      return;
+    html.ssby-clean .chat-container :is(.self-message-bubble,.partner-message-bubble) {
+      padding:9px 13px!important;border-radius:16px!important;line-height:1.6;overflow-wrap:anywhere}
+    html.ssby-clean .chat-container .self-message-bubble {background:#126858!important;color:white}
+    html.ssby-clean .self-message-bubble .text-white {color:white!important}
+    html.ssby-clean .messages-container>uni-view {margin-block:9px}
+    html.ssby-clean .chat-status-container {margin-top:6px}
+    html.ssby-clean .chat-bottom-bar :is(.sticker-guide-bubble,.vip-banner-content),
+    html.ssby-clean .ssby-promo {display:none!important}
+    html.ssby-clean .chat-bottom-bar .send-btn {background:#126858!important}
+    html.ssby-clean .chat-bottom-bar textarea {font-size:16px!important;line-height:1.5}
+    html.ssby-private body>:not(#ssby-tools){visibility:hidden!important}
+    html.ssby-private body {background:#f1f5f4!important}
+  `;
+  document.head.append(style);
+  root.innerHTML = `
+    <style>
+      :host{all:initial;position:fixed;right:8px;top:12%;z-index:990;font:14px/1.55 system-ui,sans-serif;
+        color-scheme:light dark;--bg:#fff;--fg:#192f2b;--soft:#eff5f3;--muted:#506963;--accent:#116755;color:var(--fg)}
+      @media(prefers-color-scheme:dark){:host{--bg:#172420;--fg:#eef8f5;--muted:#b2c9c3;--soft:#243933;--accent:#85e0c9}}
+      *{box-sizing:border-box} [hidden],:host([hidden]){display:none!important}
+      button,input,textarea{font:inherit;color:inherit;border:0;border-radius:12px;background:var(--soft);padding:9px;min-height:44px}
+      button{cursor:pointer;overflow-wrap:anywhere}button:hover{filter:brightness(.96)}
+      button:active{transform:scale(.98)}button:disabled{opacity:.5;cursor:default}
+      #pill,#pause{background:#116755;color:white;font-weight:600}
+      #pill{touch-action:none;border-radius:22px;padding:0 13px;box-shadow:0 3px 14px #102b2526;user-select:none}
+      #panel{position:fixed;right:10px;top:max(12px,env(safe-area-inset-top));width:min(340px,100vw - 20px);
+        max-height:calc(100dvh - 36px);overflow:auto;overscroll-behavior:contain;padding:16px;background:var(--bg);
+        box-shadow:0 10px 48px #0b302842;border:1px solid var(--soft);border-radius:22px}
+      header,label,.row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+      header b{font-size:18px}label,summary{min-height:44px;cursor:pointer}
+      input[type=checkbox]{width:20px;margin:0;accent-color:#116755}input[type=number]{width:75px}
+      .row button{flex:1}small,#status{display:block;color:var(--muted);font-size:13px;margin:6px 0 12px}
+      #stats{background:var(--soft);padding:12px;border-radius:14px;margin:12px 0;white-space:pre-line}
+      details{border-top:1px solid var(--soft);margin-top:10px}
+      summary{font-weight:600;line-height:44px;color:var(--accent)}
+      textarea{resize:vertical;width:100%}#replies{display:grid;gap:6px}
+      #veil{position:fixed;inset:0;background:#f1f5f4;display:grid;place-items:center}
+    </style>
+    <button id="pill" title="点击打开，拖动调整位置"></button>
+    <section id="panel" hidden>
+      <header><b>聊天助手</b><button id="close">收起</button></header>
+      <div id="status"></div>
+      <div class="row"><button id="pause"></button><button id="hide">隐藏 · Alt+H</button></div>
+      <div id="stats"></div>
+      <details open><summary>快捷回复 · 点击立即发送</summary><div id="replies"></div></details>
+      <details><summary>匹配与外观</summary>
+        ${Object.entries({clean:'精简聊天界面',greet:'新匹配女生时发送「你好呀」',reconnect:'对方离开后重新匹配',background:'后台继续匹配',verify:'验证时更改标签页标题'}).map(([k,v])=>'<label>'+v+'<input type="checkbox" data-opt="'+k+'"></label>').join('')}
+        <small>请关闭网站自带的自动首句，避免抢发。后台速度受浏览器限制。</small>
+        <label>每轮匹配上限<input type="number" min="1" max="500" data-opt="limit"></label>
+        <label>每轮分钟上限<input type="number" min="1" max="720" data-opt="minutes"></label>
+        <small>达到任一上限后暂停，恢复时重新计数。</small>
+        <textarea aria-label="快捷回复，每行一句" rows="4" maxlength="1200"></textarea>
+        <button id="save">保存回复 · 每行一句</button>
+      </details>
+      <details><summary>时段分析</summary><div id="hours"></div>
+        <small>最近 30 天，按本地时间每两小时统计。仅保存计数、等待时长、设置和自定义回复，不保存聊天记录。</small>
+        <button id="clear">清空本地统计</button></details>
+    </section>
+    <div id="veil" hidden><button>恢复显示 · Alt+H</button></div>`;
+  document.body.append(host);
+  const pill = $('#pill'), panel = $('#panel');
+  let paused = read('ssby-skip-paused', 0) === 1;
+  let leader = false, release, requesting = false, masked = false;
+  let started = Date.now(), total = 0, status = '', previousTitle;
+  let stats = read(key + '-stats', {});
+  function report() {
+    const today = Object.values(stats[day()] || {});
+    const sum = k => today.reduce((n, h) => n + h[k], 0);
+    const n = sum('m') + sum('f'), f = sum('f');
+    const ratio = (a,b) => b ? Math.round(100*a/b)+'%' : '—';
+    $('#stats').textContent = '今日匹配 '+n+'　男 '+sum('m')+'　女 '+f+'\n女生占比 '+ratio(f,n)+'　平均等待 '+(sum('timed') ? Math.round(sum('wait')/sum('timed')/1000)+' 秒' : '—');
+    const slots = Array.from({length:12},(_,i)=>({i,n:0,f:0}));
+    for (const [date, hours] of Object.entries(stats)) {
+      if (Date.parse(day()) - Date.parse(date) >= 30*86400000) continue;
+      for (const [i,h] of Object.entries(hours)) {
+        slots[i].n += h.f+h.m;
+        slots[i].f += h.f;
+      }
     }
-    if (clicked === leave || document.querySelector('textarea')?.value.trim()) return;
-    if (candidate !== info) {
-      candidate = info;
-      since = Date.now();
-      return;
-    }
-    if (Date.now() - since < 800) return;
-    clicked = leave;
-    leave.click();
-    count++;
-    render();
+    const best = slots.filter(x=>x.n>=10).sort((a,b)=>b.f/b.n-a.f/a.n)[0];
+    const range = i => (i*2)+'–'+(i*2+2)+' 时';
+    $('#hours').innerText = [best ? '女生占比最高：'+range(best.i) : '每时段满 10 次后推荐', ...slots.filter(x=>x.n).map(x=>range(x.i)+'　'+x.f+'/'+x.n+'　'+ratio(x.f,x.n))].join('\n');
   }
-
-  render();
-  document.body.append(toggle);
-  scan();
-  setInterval(scan, 400);
+  function record(sex, wait) {
+    const date = day();
+    for (const d of Object.keys(stats)) if (Date.parse(date)-Date.parse(d)>=30*86400000) delete stats[d];
+    const hours = stats[date] ??= {};
+    const h = hours[Math.floor(new Date().getHours()/2)] ??= {m:0,f:0,wait:0,timed:0};
+    h[sex]++;
+    if (wait != null) { h.wait += wait; h.timed++; }
+    save(key+'-stats', stats);
+    total++;
+    report();
+  }
+  function show(text) {
+    if (status !== text) { status = text; $('#status').textContent = text; }
+    const label = masked ? '' : paused ? '已暂停' : text.startsWith('请完成') ? '待验证' : !leader ? '待机' : '助手 · '+total;
+    if (pill.textContent !== label) pill.textContent = label;
+    $('#pause').textContent = paused ? '恢复匹配' : '暂停匹配';
+  }
+  function openPanel(open) {
+    panel.hidden = !open;
+    pill.hidden = open;
+    if (open) report();
+  }
+  let drag, moved = false;
+  pill.onpointerdown = e => {
+    const rect = pill.getBoundingClientRect();
+    drag = [e.clientX,e.clientY,rect.left,rect.top];
+    moved = false;
+    pill.setPointerCapture(e.pointerId);
+  };
+  function place(x,y) {
+    host.style.left = Math.max(0,Math.min(innerWidth-pill.offsetWidth,x))+'px';
+    host.style.top = Math.max(0,Math.min(innerHeight-pill.offsetHeight,y))+'px';
+    host.style.right = 'auto';
+  }
+  pill.onpointermove = e => {
+    if (!drag) return;
+    const dx=e.clientX-drag[0], dy=e.clientY-drag[1];
+    if (Math.abs(dx)+Math.abs(dy)>5) moved=true;
+    if (moved) place(drag[2]+dx,drag[3]+dy);
+  };
+  pill.onpointerup = pill.onpointercancel = () => {
+    if (moved) place(host.offsetLeft<innerWidth/2 ? 6 : innerWidth-pill.offsetWidth-6,host.offsetTop);
+    drag=null;
+  };
+  pill.onclick = e => { if (!moved || !e.detail) openPanel(true); moved=false; };
+  $('#close').onclick = () => openPanel(false);
+  addEventListener('resize',()=>{ if (!pill.hidden && host.style.left) place(host.offsetLeft,host.offsetTop); });
+  for (const input of root.querySelectorAll('[data-opt]')) {
+    const k = input.dataset.opt;
+    const check = input.type === 'checkbox';
+    input[check?'checked':'value'] = options[k];
+    input.onchange = () => {
+      options[k] = check ? input.checked : Math.min(+input.max, Math.max(1,Math.floor(+input.value)));
+      if (!check) input.value = options[k];
+      save(key,options);
+      tick();
+    };
+  }
+  $('textarea').value = options.phrases;
+  function replies() {
+    $('#replies').replaceChildren();
+    for (const phrase of options.phrases.split('\n').map(x=>x.trim()).filter(Boolean)) {
+      const b = document.createElement('button');
+      b.textContent = phrase;
+      b.onclick = () => send(phrase,false);
+      $('#replies').append(b);
+    }
+  }
+  $('#save').onclick = () => { options.phrases=$('textarea').value; save(key,options); replies(); };
+  $('#clear').onclick = () => {
+    if (confirm('清空本地匹配统计？')) { stats={}; save(key+'-stats',stats); report(); }
+  };
+  replies();
+  report();
+  const visible = el => !!el?.getClientRects().length && getComputedStyle(el).visibility==='visible';
+  const one = (sel,scope=document) => {
+    const list = [...scope.querySelectorAll(sel)].filter(visible);
+    return list.length===1 ? list[0] : null;
+  };
+  const bar = () => one('.chat-bottom-bar');
+  const action = (scope, text) => scope && [...scope.querySelectorAll('span,button,uni-text,uni-view,div')]
+    .reverse().find(e=>visible(e) && e.textContent.trim()===text);
+  const captcha = () => [...document.querySelectorAll('.tencent-captcha-dy__content,iframe[src*="captcha"],.uni-modal,uni-modal,[role="dialog"]')]
+    .some(el=>visible(el) && (el.matches('iframe,.tencent-captcha-dy__content') || /验证|拼图/.test(el.innerText)));
+  const route = () => /^#\/chat(?:[/?]|$)/.test(location.hash);
+  function gender() {
+    const label = one('.chat-status-container .status-dot')?.nextElementSibling;
+    const info = label?.nextElementSibling;
+    if (!visible(info) || !/^对方信息[:：]$/.test(label.textContent.trim())) return '';
+    const match = info.textContent.trim().match(/^([男女])生(?:\s|$|\d)/);
+    return match ? (match[1]==='男'?'m':'f') : '';
+  }
+  let phase='idle', since=0, waitStart=0, fresh=false, handled=false, sent=false;
+  let sending=false, blocked=false, confirmUntil=0, candidate='', stableAt=0;
+  function change(next) {
+    phase=next;
+    since=Date.now();
+    candidate='';
+  }
+  function reset() {
+    change('idle');
+    fresh=handled=sent=false;
+    waitStart=confirmUntil=0;
+  }
+  function waiting() {
+    reset();
+    fresh=true;
+    waitStart=Date.now();
+    change('waiting');
+  }
+  function relinquish() {
+    release?.();
+    release=null;
+    leader=false;
+    reset();
+  }
+  function claim() {
+    if (requesting || leader) return;
+    if (!navigator.locks) { show('浏览器不支持多标签互斥，自动操作已停用'); return; }
+    requesting=true;
+    navigator.locks.request(key,{ifAvailable:true},async lock=>{
+      if (!lock || paused || masked || !route()) return;
+      stats=read(key+'-stats',stats);
+      leader=true;
+      await new Promise(resolve=>{ release=resolve; });
+    }).catch(()=>show('无法取得标签页控制权')).finally(()=>{ requesting=false; });
+  }
+  function pause(value,reason) {
+    paused=value;
+    save('ssby-skip-paused',value?1:0);
+    relinquish();
+    if (!value) { started=Date.now(); total=0; }
+    show(reason);
+  }
+  $('#pause').onclick=()=>pause(!paused,paused?'准备匹配':'已手动暂停');
+  function veil() {
+    masked=!masked;
+    document.documentElement.classList.toggle('ssby-private',masked);
+    $('#veil').hidden=!masked;
+    openPanel(false);
+    tick();
+  }
+  $('#hide').onclick=$('#veil button').onclick=veil;
+  addEventListener('keydown',e=>{
+    if (e.altKey && e.code==='KeyH' && !e.repeat && (route() || masked)) {
+      e.preventDefault(); veil();
+    }
+    if (e.key==='Escape' && !panel.hidden) openPanel(false);
+  });
+  addEventListener('pagehide',relinquish);
+  document.addEventListener('click',e=>{
+    if (!leader || !e.isTrusted || !e.target.closest?.('.chat-bottom-bar')) return;
+    const t=e.target.closest('.leave-btn,.cancel-btn')?.textContent.trim() || e.target.textContent.trim();
+    if (t==='取消匹配' || t==='离开' || t==='离开聊天') pause(true,'手动离开，已暂停');
+    else if (/^(重新|开始)匹配$/.test(t)) waiting();
+  },true);
+  const hasMessages = () => !!document.querySelector('.messages-container :is(.self-message-bubble,.partner-message-bubble,.chat-sticker-message)');
+  async function send(text,auto) {
+    const area=bar();
+    const field=area && one('textarea',area);
+    if (!field || field.disabled || field.value || sending || masked || captcha() ||
+        !one('.leave-btn',area) || (auto && (hasMessages() || gender()!=='f'))) return;
+    sending=true;
+    const fill=value=>{
+      field.value=value;
+      field.dispatchEvent(new Event('input',{bubbles:true}));
+    };
+    try {
+      fill(text);
+      await new Promise(r=>setTimeout(r,120));
+      if (!field.isConnected || field.value!==text) return;
+      const button=one('.send-btn',area);
+      if (!button || !route() || masked || captcha() || bar()!==area ||
+          (auto && (!options.greet || paused || !leader || phase!=='paired' || gender()!=='f' || hasMessages()))) {
+        fill('');
+        return;
+      }
+      button.click();
+      openPanel(false);
+    } finally { sending=false; }
+  }
+  function checkLimit() {
+    if (total<options.limit && Date.now()-started<options.minutes*60000) return false;
+    pause(true,'已达到本轮上限，点击恢复开启新一轮');
+    return true;
+  }
+  function ready(id,delay) {
+    if (id!==candidate) { candidate=id; stableAt=Date.now(); }
+    return Date.now()-stableAt>=delay;
+  }
+  function tick() {
+    const active=route();
+    host.hidden=!active && !masked;
+    document.documentElement.classList.toggle('ssby-clean',active && !!options.clean);
+    if (active && options.clean) {
+      for (const link of document.querySelectorAll('a[href*="knot.chat"]')) link.classList.add('ssby-promo');
+    }
+    blocked=active && !masked && captcha();
+    if (blocked && options.verify) {
+      if (previousTitle===undefined) previousTitle=document.title;
+      if (document.title!=='请完成验证') document.title='请完成验证';
+    } else if (previousTitle!==undefined) {
+      if (document.title==='请完成验证') document.title=previousTitle;
+      previousTitle=undefined;
+    }
+    if (!active || paused) {
+      if (leader) relinquish();
+      if (paused) show(status || '已暂停');
+      return;
+    }
+    if (masked || blocked || (!options.background && document.hidden)) {
+      candidate='';
+      if (!blocked && (phase==='waiting' || phase==='starting')) { fresh=false; change('idle'); }
+      show(blocked?'请完成验证，自动操作已暂停':'暂时停止操作');
+      return;
+    }
+    if (!leader) { claim(); show('等待取得当前网站的标签页控制权'); return; }
+    const area=bar();
+    const now=Date.now();
+    if (phase==='waiting' && now-started>=options.minutes*60000) {
+      pause(true,'已达到时长上限，自动操作已暂停');
+      return;
+    }
+    const modal=one('uni-modal') || one('.uni-modal') || one('[role="dialog"]');
+    if (modal) {
+      if (phase==='skipping' && now<confirmUntil && modal.innerText.includes('确定要结束当前聊天吗') && gender()==='m') {
+        const ok=modal.querySelector('.uni-modal__btn_primary') || action(modal,'确认离开');
+        if (ok && ok.textContent.trim()==='确认离开') { confirmUntil=0; ok.click(); }
+      }
+      return;
+    }
+    if (!area) { candidate=''; show('等待聊天页面'); return; }
+    const left=action(area,'离开聊天');
+    const next=action(area,'重新匹配') || action(area,'开始匹配');
+    if (left || next) {
+      if (phase==='starting' || (phase==='exiting' && left)) {
+        if (now-since>15000) pause(true,'操作未生效，请检查页面后恢复');
+        return;
+      }
+      if (phase!=='skipping' && phase!=='exiting' && !options.reconnect &&
+          (left || phase==='paired' || area.classList.contains('chat-ended'))) {
+        pause(true,'会话已结束'); return;
+      }
+      if (checkLimit()) return;
+      show(left?'对方已离开，准备退出':'准备匹配');
+      if (!ready(left?'exit':'start',1500)) return;
+      if (left) { change('exiting'); left.click(); }
+      else { reset(); change('starting'); waitStart=now; next.click(); }
+      return;
+    }
+    if (action(area,'取消匹配') || area.innerText.includes('正在寻找聊天对象')) {
+      if (phase!=='waiting') waiting();
+      show('正在匹配');
+      return;
+    }
+    const leave=one('.leave-btn',area);
+    if (!leave || leave.textContent.trim()!=='离开') { candidate=''; return; }
+    if (phase==='skipping') {
+      if (now-since>12000) pause(true,'未能离开，请检查后恢复');
+      return;
+    }
+    if (phase!=='paired') {
+      fresh=phase==='starting' || (phase==='waiting' && fresh);
+      change('paired');
+      handled=sent=false;
+    }
+    const sex=gender();
+    if (!sex) { candidate=''; show('等待对方信息'); return; }
+    if (!ready(sex,800)) return;
+    if (!handled) {
+      handled=true;
+      record(sex,waitStart ? now-waitStart-(now-stableAt) : null);
+    }
+    if (sex==='m') {
+      show('准备跳过男生');
+      change('skipping');
+      confirmUntil=now+6000;
+      leave.click();
+      return;
+    }
+    show('聊天由你接手');
+    if (!fresh || sent || !options.greet || hasMessages() || area.querySelector('textarea')?.value) {
+      sent=true;
+      return;
+    }
+    if (now-stableAt>=1600) {
+      sent=true;
+      if (now-since<15000) send('你好呀',true);
+    }
+  }
+  tick();
+  setInterval(tick,450);
 })();
