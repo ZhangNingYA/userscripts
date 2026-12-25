@@ -2,8 +2,8 @@
 // @name         叔叔不约 · 自动跳过男生
 // @name:en      Shushubuyue Chat Assistant
 // @namespace    https://scripts.fulafu.com/
-// @version      1.1.0
-// @lastUpdated  2026-12-26 00:11
+// @version      1.1.1
+// @lastUpdated  2026-12-26 00:18
 // @description  跳过男生并重新匹配，新匹配到女生时自动发送一次「你好呀」。支持精简界面、快捷回复与本地统计。
 // @description:en Skip male matches, rematch and greet new female matches once with “你好呀”. Includes a compact chat layout, saved replies and local statistics.
 // @author       ZhangNingYA
@@ -39,6 +39,7 @@
   style.textContent = `
     html.ssby-clean .chat-container, html.ssby-clean .chat-bottom-bar .message-controls-wrapper {
       box-sizing:border-box;max-width:820px;width:100%;margin-inline:auto}
+    html.ssby-clean .message-controls-wrapper {left:0;right:0}
     html.ssby-clean .chat-container {padding-inline:clamp(0px,1vw,12px)}
     html.ssby-clean .messages-container {padding-block:4px 14px}
     html.ssby-clean .chat-status-container>uni-view {border-radius:14px}
@@ -213,13 +214,25 @@
   const bar = () => one('.chat-bottom-bar');
   const action = (scope, text) => scope && [...scope.querySelectorAll('span,button,uni-text,uni-view,div')]
     .reverse().find(e=>visible(e) && e.textContent.trim()===text);
+  function onscreen(el) {
+    if (!visible(el)) return false;
+    const r=el.getBoundingClientRect();
+    if (!r.width || !r.height || r.right<=0 || r.bottom<=0 || r.left>=innerWidth || r.top>=innerHeight) return false;
+    for (let node=el; node; node=node.parentElement) {
+      if (Number(getComputedStyle(node).opacity)===0) return false;
+    }
+    return true;
+  }
   const captcha = () => [...document.querySelectorAll('.tencent-captcha-dy__content,iframe[src*="captcha"],.uni-modal,uni-modal,[role="dialog"]')]
-    .some(el=>visible(el) && (el.matches('iframe,.tencent-captcha-dy__content') || /验证|拼图/.test(el.innerText)));
+    .some(el=>onscreen(el) && (el.matches('iframe,.tencent-captcha-dy__content') || /验证|拼图/.test(el.innerText)));
   const route = () => /^#\/chat(?:[/?]|$)/.test(location.hash);
   function gender() {
-    const label = one('.chat-status-container .status-dot')?.nextElementSibling;
+    const labels = [...document.querySelectorAll('.chat-status-container .status-dot')]
+      .map(dot=>dot.nextElementSibling)
+      .filter(el=>visible(el) && /^对方信息[:：]$/.test(el.textContent.trim()));
+    const label = labels.length===1 && labels[0];
     const info = label?.nextElementSibling;
-    if (!visible(info) || !/^对方信息[:：]$/.test(label.textContent.trim())) return '';
+    if (!visible(info)) return '';
     const match = info.textContent.trim().match(/^([男女])生(?:\s|$|\d)/);
     return match ? (match[1]==='男'?'m':'f') : '';
   }
@@ -363,8 +376,8 @@
       return;
     }
     if (!area) { candidate=''; show('等待聊天页面'); return; }
-    const left=action(area,'离开聊天');
-    const next=action(area,'重新匹配') || action(area,'开始匹配');
+    const left=one('.partner-left-controls > uni-view',area) || action(area,'离开聊天');
+    const next=one('.rematch-btn',area) || action(area,'重新匹配') || action(area,'开始匹配')?.closest('uni-view,button');
     if (left || next) {
       if (phase==='starting' || (phase==='exiting' && left)) {
         if (now-since>15000) pause(true,'操作未生效，请检查页面后恢复');
