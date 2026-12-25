@@ -2,10 +2,10 @@
 // @name         叔叔不约 · 自动跳过男生
 // @name:en      Shushubuyue Chat Assistant
 // @namespace    https://scripts.fulafu.com/
-// @version      1.2.1
-// @lastUpdated  2026-12-26 00:30
-// @description  跳过男生并重新匹配，新匹配到女生时自动发送一次「你好呀」。支持调速、精简界面、快捷回复与本地统计。
-// @description:en Skip male matches, rematch and greet new female matches once with “你好呀”. Includes adjustable timing, a compact chat layout, saved replies and local statistics.
+// @version      1.3.0
+// @lastUpdated  2026-12-26 00:35
+// @description  跳过男生并重新匹配，新匹配到女生时自动发送一次「你好呀」。支持可选匹配推送、调速、精简界面、快捷回复与本地统计。
+// @description:en Skip male matches, rematch and greet new female matches once with “你好呀”. Includes optional match notifications, adjustable timing, a compact chat layout, saved replies and local statistics.
 // @author       ZhangNingYA
 // @homepageURL  https://scripts.fulafu.com/scripts/shushubuyue-skip/
 // @updateURL    https://scripts.fulafu.com/scripts/shushubuyue-skip/shushubuyue-skip.user.js
@@ -14,7 +14,10 @@
 // @match        https://*.shushubuyue.net/*
 // @run-at       document-idle
 // @noframes
-// @grant        none
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_xmlhttpRequest
+// @connect      fulafu.com
 // ==/UserScript==
 
 (() => {
@@ -101,6 +104,11 @@
       </div>
       <small id="timing"></small>
       <details open><summary>快捷回复 · 点击立即发送</summary><div id="replies"></div></details>
+      <details><summary>匹配通知</summary>
+        <button id="notify">设置通知地址</button>
+        <small>仅新匹配女生时推送一次，不发送聊天内容。留空关闭。</small>
+        <div id="delivery" role="status"></div>
+      </details>
       <details><summary>匹配与外观</summary>
         ${Object.entries({clean:'精简聊天界面',greet:'新匹配女生时发送「你好呀」',reconnect:'对方离开后重新匹配',background:'后台继续匹配',verify:'验证时更改标签页标题'}).map(([k,v])=>'<label>'+v+'<input type="checkbox" data-opt="'+k+'"></label>').join('')}
         <small>请关闭网站自带的自动首句，避免抢发。后台速度受浏览器限制。</small>
@@ -242,6 +250,65 @@
   };
   replies();
   report();
+  function notifyLabel() {
+    const enabled=typeof GM_getValue==='function' && GM_getValue('notifyUrl','');
+    $('#notify').textContent=enabled ? '通知已开启 · 修改或关闭' : '设置通知地址';
+  }
+  notifyLabel();
+  $('#notify').onclick=event=>{
+    if (!event.isTrusted) return;
+    if (typeof GM_setValue!=='function') {
+      $('#delivery').textContent='请授权油猴的存储和网络请求权限';
+      return;
+    }
+    const input=prompt('填写个人推送服务的 HTTPS 地址（fulafu.com 子域名）。留空关闭，取消保留原设置。');
+    if (input===null) return;
+    let url='';
+    if (input.trim()) {
+      try {
+        const parsed=new URL(input.trim());
+        if (parsed.protocol!=='https:' || !parsed.hostname.endsWith('.fulafu.com') ||
+            parsed.username || parsed.password || parsed.port || parsed.search || parsed.hash ||
+            parsed.pathname!=='/') throw Error();
+        url=parsed.origin+'/';
+      } catch {
+        $('#delivery').textContent='地址无效，请只填写 HTTPS 服务根地址';
+        return;
+      }
+    }
+    GM_setValue('notifyUrl',url);
+    notifyLabel();
+    $('#delivery').textContent=url?'下次新匹配女生时通知':'通知已关闭';
+  };
+  let notified=false;
+  function notifyMatch() {
+    if (notified || !fresh) return;
+    notified=true;
+    if (typeof GM_getValue!=='function') return;
+    const url=GM_getValue('notifyUrl','');
+    if (!url || typeof GM_xmlhttpRequest!=='function') return;
+    const reportDelivery=text=>{ $('#delivery').textContent=text; };
+    const failed=()=>reportDelivery('通知未确认，请检查接口');
+    reportDelivery('通知发送中');
+    try {
+      GM_xmlhttpRequest({
+        method:'POST', url, anonymous:true, timeout:10000, redirect:'error',
+        headers:{'Content-Type':'application/json; charset=utf-8'},
+        data:JSON.stringify({format:'text',content:'binggo'}),
+        onload:response=>{
+          try {
+            const result=JSON.parse(response.responseText);
+            if (response.status<200 || response.status>=300 || result.ok===false) return failed();
+            if (result.status==='sent') reportDelivery('通知已发送');
+            else if (result.status==='queued' || response.status===202) reportDelivery('通知已排队');
+            else failed();
+          } catch { failed(); }
+        },
+        onerror:failed, ontimeout:failed, onabort:failed
+      });
+    } catch { failed(); }
+  }
+
   const visible = el => !!el?.getClientRects().length && getComputedStyle(el).visibility==='visible';
   const one = (sel,scope=document) => {
     const list = [...scope.querySelectorAll(sel)].filter(visible);
@@ -444,7 +511,7 @@
     if (phase!=='paired') {
       fresh=phase==='starting' || (phase==='waiting' && fresh);
       change('paired');
-      handled=sent=false;
+      handled=sent=notified=false;
     }
     const sex=gender();
     if (!sex) { candidate=''; show('等待对方信息'); return; }
@@ -460,6 +527,7 @@
       leave.click();
       return;
     }
+    notifyMatch();
     show('聊天由你接手');
     if (!fresh || sent || !options.greet || hasMessages() || area.querySelector('textarea')?.value) {
       sent=true;
