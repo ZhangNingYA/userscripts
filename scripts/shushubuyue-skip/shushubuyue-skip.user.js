@@ -1,11 +1,11 @@
 // ==UserScript==
-// @name         叔叔不约 · 自动跳过女生
+// @name         叔叔不约 · 自动跳过男生
 // @name:en      Shushubuyue Chat Filter
 // @namespace    https://scripts.fulafu.com/
-// @version      1.0.0
-// @lastUpdated  2026-12-25 23:54
-// @description  仅在对方信息标明女生时自动点击离开，支持暂停和本页计数。
-// @description:en Automatically leave chats labeled female in the partner panel. Includes a pause switch and a per-tab counter.
+// @version      1.0.1
+// @lastUpdated  2026-12-25 23:59
+// @description  仅在对方信息标明男生时自动点击离开，支持暂停和本页计数。
+// @description:en Automatically leave chats labeled male in the partner panel. Includes a pause switch and a per-tab counter.
 // @author       ZhangNingYA
 // @homepageURL  https://scripts.fulafu.com/scripts/shushubuyue-skip/
 // @updateURL    https://scripts.fulafu.com/scripts/shushubuyue-skip/shushubuyue-skip.user.js
@@ -31,7 +31,7 @@
   let since = 0;
 
   function render() {
-    toggle.textContent = (paused ? '已暂停' : '跳过女生') + ' · ' + count;
+    toggle.textContent = (paused ? '已暂停' : '跳过男生') + ' · ' + count;
     toggle.style.background = paused ? '#475569' : '#115e59';
     toggle.setAttribute('aria-pressed', String(!paused));
   }
@@ -57,7 +57,7 @@
     const info = label && /^对方信息[:：]$/.test(label.textContent.trim()) && label.nextElementSibling;
     const leave = buttons.length === 1 && buttons[0];
     if (!info || !leave || leave.textContent.trim() !== '离开' ||
-        !/^女生(?:\s|$|\d)/.test(info.textContent.trim())) {
+        !/^男生(?:\s|$|\d)/.test(info.textContent.trim())) {
       clicked = candidate = null;
       return;
     }
