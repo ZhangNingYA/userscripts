@@ -2,8 +2,8 @@
 // @name         叔叔不约 · 自动跳过男生
 // @name:en      Shushubuyue Chat Assistant
 // @namespace    https://scripts.fulafu.com/
-// @version      1.6.0
-// @lastUpdated  2026-12-26 09:47
+// @version      1.6.1
+// @lastUpdated  2026-12-26 10:05
 // @description  跳过男生并重新匹配，新匹配到女生时自动发送一次「你好呀」。支持零等待跳过、可选匹配推送、精简界面、快捷回复与本地统计。
 // @description:en Skip male matches, rematch and greet new female matches once with “你好呀”. Includes optional match notifications, four speeds including zero delay, a compact chat layout, saved replies and local statistics.
 // @author       ZhangNingYA
@@ -31,8 +31,10 @@
   };
   const options = Object.assign({
     clean: true, background: true, greet: true, reconnect: true, verify: true,
-    speed: 3, limit: 30, minutes: 60, phrases: '平时喜欢做什么？\n最近有什么好看的电影吗？'
+    speed: 3, phrases: '平时喜欢做什么？\n最近有什么好看的电影吗？'
   }, read(key, {}));
+  delete options.limit;
+  delete options.minutes;
   const day = () => new Date().toLocaleDateString('sv-SE');
   const host = document.createElement('div');
   host.id = 'ssby-tools';
@@ -82,7 +84,7 @@
         box-shadow:0 10px 48px #0b302842;border:1px solid var(--soft);border-radius:22px}
       header,label,.row{display:flex;align-items:center;justify-content:space-between;gap:8px}
       header b{font-size:18px}label,summary{min-height:44px;cursor:pointer}
-      input[type=checkbox]{width:20px;margin:0;accent-color:#116755}input[type=number]{width:75px}
+      input[type=checkbox]{width:20px;margin:0;accent-color:#116755}
       .row button{flex:1}
       #speed{gap:4px;padding:4px;border-radius:16px;background:var(--soft)}
       #speed button{padding-inline:1px;font-size:13px;white-space:nowrap}
@@ -113,9 +115,7 @@
       <details><summary>匹配与外观</summary>
         ${Object.entries({clean:'精简聊天界面',greet:'新匹配女生时发送「你好呀」',reconnect:'对方离开后重新匹配',background:'后台继续匹配',verify:'验证时更改标签页标题'}).map(([k,v])=>'<label>'+v+'<input type="checkbox" data-opt="'+k+'"></label>').join('')}
         <small>请关闭网站自带的自动首句，避免抢发。后台速度受浏览器限制。</small>
-        <label>每轮匹配上限<input type="number" min="1" max="500" data-opt="limit"></label>
-        <label>每轮分钟上限<input type="number" min="1" max="720" data-opt="minutes"></label>
-        <small>达到任一上限后暂停，恢复时重新计数。</small>
+        <small>匹配不限次数和时长，可随时手动暂停。</small>
         <textarea aria-label="快捷回复，每行一句" rows="4" maxlength="1200"></textarea>
         <button id="save">保存回复 · 每行一句</button>
       </details>
@@ -128,7 +128,7 @@
   const pill = $('#pill'), panel = $('#panel');
   let paused = read('ssby-skip-paused', 0) === 1;
   let leader = false, release, requesting = false, masked = false;
-  let started = Date.now(), total = 0, status = '', previousTitle;
+  let total = 0, status = '', previousTitle;
   let stats = read(key + '-stats', {});
   function report() {
     const today = Object.values(stats[day()] || {});
@@ -227,11 +227,9 @@
   renderSpeed();
   for (const input of root.querySelectorAll('[data-opt]')) {
     const k = input.dataset.opt;
-    const check = input.type === 'checkbox';
-    input[check?'checked':'value'] = options[k];
+    input.checked = options[k];
     input.onchange = () => {
-      options[k] = check ? input.checked : Math.min(+input.max, Math.max(1,Math.floor(+input.value)));
-      if (!check) input.value = options[k];
+      options[k] = input.checked;
       save(key,options);
       tick();
     };
@@ -380,7 +378,7 @@
     paused=value;
     save('ssby-skip-paused',value?1:0);
     relinquish();
-    if (!value) { started=Date.now(); total=0; }
+    if (!value) total=0;
     show(reason);
   }
   $('#pause').onclick=()=>pause(!paused,paused?'准备匹配':'已手动暂停');
@@ -430,11 +428,6 @@
       openPanel(false);
     } finally { sending=false; }
   }
-  function checkLimit() {
-    if (total<options.limit && Date.now()-started<options.minutes*60000) return false;
-    pause(true,'已达到本轮上限，点击恢复开启新一轮');
-    return true;
-  }
   function ready(id,delay) {
     if (id!==candidate) { candidate=id; stableAt=Date.now(); }
     return Date.now()-stableAt>=delay;
@@ -470,10 +463,6 @@
     if (!leader) { claim(); show('等待取得当前网站的标签页控制权'); return; }
     const area=bar();
     const now=Date.now();
-    if (phase==='waiting' && now-started>=options.minutes*60000) {
-      pause(true,'已达到时长上限，自动操作已暂停');
-      return;
-    }
     const modal=one('uni-modal') || one('.uni-modal') || one('[role="dialog"]');
     if (modal) {
       if (phase==='skipping' && now<confirmUntil && modal.innerText.includes('确定要结束当前聊天吗') && gender()==='m') {
@@ -494,7 +483,6 @@
           (left || phase==='paired' || area.classList.contains('chat-ended'))) {
         pause(true,'会话已结束'); return;
       }
-      if (checkLimit()) return;
       show(left?'对方已离开，准备退出':'准备匹配');
       if (!enabled(left || next) || !ready(left?'exit':'start',speeds[options.speed].next)) return;
       if (left) { change('exiting'); left.click(); }
