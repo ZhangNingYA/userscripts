@@ -2,9 +2,9 @@
 // @name         通知bot
 // @name:en      通知bot
 // @namespace    https://scripts.fulafu.com/
-// @version      2.7.5
-// @lastUpdated  2026-12-27 15:42
-// @description  电脑默认显示通知bot状态页，手机保留网页。自动匹配、快捷回复和可选手机转发。配对后同步匹配资料，自动展开带提示的对方文字，支持回复、暂停匹配、继续匹配和离开对话。新发文字明确提示点击重试时，在同一对话中自动重试一次，可能重复送达。
+// @version      2.8.0
+// @lastUpdated  2026-12-27 16:03
+// @description  电脑默认显示通知bot状态页，手机保留网页。自动匹配、快捷回复和可选手机转发。隐藏匹配成功提示及自动跳过弹窗，支持同步问候语。配对后同步匹配资料，自动展开带提示的对方文字，支持回复、暂停匹配、继续匹配和离开对话。新发文字明确提示点击重试时，在同一对话中自动重试一次，可能重复送达。
 // @description:en A desktop status screen and a robot tab icon. Mobile browsers keep the original page. Automatic matching, saved replies and optional real-time text relay. Pair a phone to receive match details and automatically revealed text, reply, pause or resume matching and leave the current conversation. Retries a new text once in the same conversation only if the site offers retry. Duplicates are possible.
 // @author       ZhangNingYA
 // @homepageURL  https://scripts.fulafu.com/scripts/notify-bot/
@@ -50,8 +50,8 @@
     },{once:true});
     return;
   }
-  const SCRIPT_VERSION = '2.7.5';
-  const SCRIPT_RELEASED_AT = '2026-12-27 15:42:00 UTC+8';
+  const SCRIPT_VERSION = '2.8.0';
+  const SCRIPT_RELEASED_AT = '2026-12-27 16:03:00 UTC+8';
   // Draw once locally. The site may replace its head links as routes change.
   let robotIcon='';
   function installRobotIcon() {
@@ -135,6 +135,8 @@
     html.ssby-clean .messages-container>uni-view {margin-block:9px}
     html.ssby-clean .chat-status-container {margin-top:6px}
     html.ssby-clean .chat-bottom-bar :is(.sticker-guide-bubble,.vip-banner-content),
+    .custom-notification-card-toast[data-notify-match]{display:none!important}
+    [data-notify-leave]{clip-path:inset(100%)!important}
     html.ssby-clean .ssby-promo {display:none!important}
     html.ssby-clean .chat-bottom-bar .send-btn {background:#126858!important}
     html.ssby-clean .chat-bottom-bar textarea {font-size:16px!important;line-height:1.5}
@@ -207,8 +209,15 @@
         <small>仅保留新匹配时推送一次，不发送聊天内容。留空关闭。</small>
         <div id="delivery" role="status"></div>
       </details>
+      <details><summary>自动问候语</summary>
+        <label>新匹配女生时自动发送<input type="checkbox" id="auto-greet"></label>
+        <input id="greeting" style="width:100%" type="text" maxlength="120" aria-label="问候语">
+        <small>配对后通过服务器与手机同步。已有消息或草稿时跳过，男生测试模式不发送。</small>
+        <div class="row"><button id="load-greeting">载入当前设置</button><button id="save-greeting">保存问候语</button></div>
+        <small id="greeting-hint" role="status"></small>
+      </details>
       <details><summary>匹配与外观</summary>
-        ${Object.entries({clean:'精简聊天界面',greet:'新匹配女生时发送「你好呀」',reconnect:'对方离开后重新匹配',background:'后台继续匹配',verify:'验证时更改标签页标题'}).map(([k,v])=>'<label>'+v+'<input type="checkbox" data-opt="'+k+'"></label>').join('')}
+        ${Object.entries({clean:'精简聊天界面',reconnect:'对方离开后重新匹配',background:'后台继续匹配',verify:'验证时更改标签页标题'}).map(([k,v])=>'<label>'+v+'<input type="checkbox" data-opt="'+k+'"></label>').join('')}
         <small>请关闭网站自带的自动首句，避免抢发。后台速度受浏览器限制。</small>
         <small>匹配不限次数和时长，可随时手动暂停。</small>
         <textarea aria-label="快捷回复，每行一句" rows="4" maxlength="1200"></textarea>
@@ -364,6 +373,46 @@
       tick();
     };
   }
+  const greetingField=$('#greeting'),greetingToggle=$('#auto-greet'),greetingHint=$('#greeting-hint');
+  let greetingRevision=0,greetingEdit=null,greetingDirty=false,greetingConflict=false;
+  let syncGreeting=()=>false;
+  const validGreeting=text=>typeof text==='string'&&text.trim().length>0&&text.length<=120&&!/[\x00-\x1f]/.test(text);
+  if(!validGreeting(options.greeting))options.greeting='你好呀';
+  function showGreeting(){
+    greetingField.value=options.greeting;
+    greetingToggle.checked=!!options.greet;
+    greetingDirty=greetingConflict=false;
+  }
+  showGreeting();
+  greetingField.oninput=greetingToggle.onchange=()=>{greetingDirty=true;};
+  const greetingValue=()=>({revision:greetingRevision,enabled:!!options.greet,text:options.greeting});
+  function receiveGreeting(value){
+    if(!value||!Number.isSafeInteger(value.revision)||value.revision<=greetingRevision||
+        typeof value.enabled!=='boolean'||!validGreeting(value.text))return;
+    const different=options.greet!==value.enabled||options.greeting!==value.text;
+    const conflict=different&&!!greetingEdit;
+    greetingEdit=null;
+    greetingRevision=value.revision;
+    options.greet=value.enabled;options.greeting=value.text;save(key,options);
+    if(greetingDirty&&different){
+      greetingConflict=true;
+      greetingHint.textContent='手机已修改问候语，请先载入最新内容。';
+    }else{
+      if(!greetingDirty)showGreeting();
+      greetingHint.textContent=conflict?'手机设置已更新，已载入最新内容。':'问候语已同步';
+    }
+    syncGreeting();
+  }
+  $('#load-greeting').onclick=()=>{showGreeting();greetingHint.textContent='已载入当前设置';};
+  $('#save-greeting').onclick=()=>{
+    if(greetingConflict){greetingHint.textContent='请先载入手机的最新设置，避免覆盖。';return;}
+    const text=greetingField.value.trim();
+    if(!validGreeting(text)){greetingHint.textContent='请输入 1 至 120 字的单行问候语';return;}
+    options.greet=greetingToggle.checked;options.greeting=text;
+    save(key,options);showGreeting();
+    greetingEdit=greetingValue();
+    greetingHint.textContent=syncGreeting()?'已保存，等待手机同步':'已在此浏览器保存';
+  };
   $('textarea').value = options.phrases;
   function replies() {
     $('#replies').replaceChildren();
@@ -504,6 +553,7 @@
     const match = info.textContent.trim().match(/^([男女])生(?:\s|$|\d)/);
     return match ? (match[1]==='男'?'m':'f') : '';
   }
+  let openingText='';
   let phase='idle', since=0, waitStart=0, fresh=false, handled=false, sent=false;
   let sending=false, blocked=false, skipButton=null, candidate='', stableAt=0;
   let dismissAfter=0, retryCount=0, confirmedAt=0, reconnectAt=0, queueRetries=0;
@@ -744,7 +794,7 @@
     trackSend(e.target.closest('.chat-bottom-bar'),e.target.value);
   },true);
   async function send(text,auto) {
-    const area=bar();
+    const area=bar(),originalLeave=area&&one('.leave-btn',area);
     const field=area && one('textarea',area);
     if (!field || field.disabled || field.value || sending || captcha() ||
         !one('.leave-btn',area) || (auto && (hasMessages() || gender()!=='f'))) return;
@@ -759,7 +809,7 @@
       if (!field.isConnected || field.value!==text) return;
       const button=one('.send-btn',area);
       if (!button || !route() || captcha() || bar()!==area ||
-          (auto && (!options.greet || paused || !leader || phase!=='paired' || gender()!=='f' || hasMessages()))) {
+          (auto && (text!==options.greeting || originalLeave!==one('.leave-btn',area) || !options.greet || paused || !leader || phase!=='paired' || gender()!=='f' || hasMessages()))) {
         fill('');
         return;
       }
@@ -774,6 +824,24 @@
   }
   const enabled=el=>el && !el.matches(':disabled,[disabled],[aria-disabled="true"],.disabled') &&
     getComputedStyle(el).pointerEvents!=='none';
+  // Keep the site's own timers and callbacks. Suppress only its match toast
+  // and leave prompts while this script is actually handling that action.
+  const toastSelector='.custom-notification-card-toast.custom-notification-card-text-only';
+  function quietToasts(){
+    for(const card of document.querySelectorAll(toastSelector)){
+      const matched=card.textContent.trim()==='已成功匹配，开始聊天吧';
+      card.toggleAttribute('data-notify-match',matched&&route());
+    }
+  }
+  quietToasts();
+  new MutationObserver(quietToasts).observe(document.body,{subtree:true,childList:true,characterData:true});
+  function quietLeave(modal){
+    const layer=modal.closest('uni-modal')||modal;
+    if(layer.hasAttribute('data-notify-leave'))return;
+    layer.setAttribute('data-notify-leave','');
+    // Reveal an unresponsive prompt so the user can recover manually.
+    setTimeout(()=>layer.removeAttribute('data-notify-leave'),1100);
+  }
   // A delayed leave dialog can outlive the old match, even into the queue.
   // Remember its cancel control during transitions, never approve the old exit.
   let obsoleteCancel=null;
@@ -792,6 +860,7 @@
     if(enabled(cancel)&&onscreen(cancel)&&now>=dismissAfter){
       dismissAfter=now+600;
       recovery('对话已结束，收起过期弹窗');
+      quietLeave(modal);
       cancel.click();
     }
     return true;
@@ -861,6 +930,7 @@
           if (confirmedAt) { retryCount++; recovery('重新确认离开'); }
           else retryCount=0; // Confirmation starts a new retry window.
           confirmedAt=since=now;
+          quietLeave(modal);
           ok.click();
         }
       } else show('等待处理网站弹窗');
@@ -929,6 +999,7 @@
     if (phase!=='paired') {
       fresh=phase==='starting' || (phase==='waiting' && fresh);
       change('paired');
+      openingText=options.greet?options.greeting:'';
       handled=sent=notified=false;
       queueRetries=0;
     }
@@ -956,7 +1027,7 @@
     }
     if (now-stableAt>=1600) {
       sent=true;
-      if (now-since<15000) send('你好呀',true);
+      if (now-since<15000 && openingText && openingText===options.greeting) send(openingText,true);
     }
   }
   // Optional private relay. The key remains in the userscript manager, never the page.
@@ -1019,6 +1090,7 @@
     const requests=new Map();
     let appliedMode='';
     publishMode=()=>wake();
+    syncGreeting=()=>{if(!token)return false;wake();return true;};
     function applyMode(control,start){
       if(!control||control.id===appliedMode||typeof control.paused!=='boolean'||
          !(control.remaining>0)||now()-start>=control.remaining*1000||
@@ -1061,6 +1133,7 @@
         try{msg=JSON.parse(event.data);}catch{return fail();}
         if(msg.ready){clearTimeout(timer);readySocket=true;backoff=1500;wake();return;}
         if(msg.pulse){s.send('{"op":"pong"}');return;}
+        if(msg.greeting)receiveGreeting(msg.greeting);
         if(msg.matching)applyMode(msg.matching,now());
         if(msg.command){deliver(msg.command,now()).catch(()=>wake());return;}
         const entry=requests.get(msg.rid);
@@ -1272,7 +1345,9 @@
         const batch=pending.slice(0,12);
         if(pendingMatch&&(!pendingMatch.button.isConnected||state==='ended'||state==='waiting'))pendingMatch=null;
         const notice=state==='paired'&&pendingMatch?.button===leave?pendingMatch.notice:undefined;
-        const start=now(),res=await api('sync',{owner,room,state,canEnd:true,matchingPaused:paused,events:batch,match:notice});
+        const start=now(),res=await api('sync',{owner,room,state,canEnd:true,matchingPaused:paused,events:batch,match:notice,
+          greetingRevision,greetingEdit:greetingEdit||(greetingRevision===0?greetingValue():undefined)});
+        if(token&&res.greeting)receiveGreeting(res.greeting);
         if(token&&res.matching)applyMode(res.matching,start);
         if(gen!==epoch)return;
         if(notice&&pendingMatch?.notice===notice)pendingMatch=null;
