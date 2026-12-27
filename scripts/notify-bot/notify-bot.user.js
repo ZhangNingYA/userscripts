@@ -2,17 +2,17 @@
 // @name         通知bot
 // @name:en      通知bot
 // @namespace    https://scripts.fulafu.com/
-// @version      2.7.0
-// @lastUpdated  2026-12-27 13:46
-// @description  自动匹配、快捷回复和可选手机转发。配对后同步匹配资料，自动展开带提示的对方文字，支持回复、暂停匹配、继续匹配和离开对话。
-// @description:en Automatic matching, saved replies and optional real-time text relay. Pair a phone to receive match details and automatically revealed text, reply, pause or resume matching and leave the current conversation.
+// @version      2.7.1
+// @lastUpdated  2026-12-27 13:55
+// @description  默认显示通知bot状态页，Alt+H 切换原网页。自动匹配、快捷回复和可选手机转发。配对后同步匹配资料，自动展开带提示的对方文字，支持回复、暂停匹配、继续匹配和离开对话。
+// @description:en A private status screen with a robot tab icon. Alt+H shows the original page. Automatic matching, saved replies and optional real-time text relay. Pair a phone to receive match details and automatically revealed text, reply, pause or resume matching and leave the current conversation.
 // @author       ZhangNingYA
 // @homepageURL  https://scripts.fulafu.com/scripts/notify-bot/
 // @updateURL    https://scripts.fulafu.com/scripts/notify-bot/notify-bot.user.js
 // @downloadURL  https://scripts.fulafu.com/scripts/notify-bot/notify-bot.user.js
 // @match        https://*.shushubuyue.com/*
 // @match        https://*.shushubuyue.net/*
-// @run-at       document-idle
+// @run-at       document-start
 // @sandbox      DOM
 // @noframes
 // @grant        GM_getValue
@@ -21,10 +21,65 @@
 // @connect      fulafu.com
 // ==/UserScript==
 
-(() => {
+(function start() {
   'use strict';
-  const SCRIPT_VERSION = '2.7.0';
-  const SCRIPT_RELEASED_AT = '2026-12-27 13:46:00 UTC+8';
+  if(document.readyState==='loading'){
+    // Paint a temporary cover before the SPA mounts, without changing its layout.
+    const sheet=document.createElement('style');
+    sheet.textContent='html::after{content:"";position:fixed;inset:0;background:#eff5f3;z-index:2147483647}';
+    const observer=new MutationObserver(attach);
+    function attach(){
+      if(!document.documentElement)return;
+      observer.disconnect();
+      document.documentElement.append(sheet);
+    }
+    observer.observe(document,{childList:true});
+    attach();
+    document.addEventListener('DOMContentLoaded',()=>{
+      observer.disconnect();
+      try{start();}finally{sheet.remove();}
+    },{once:true});
+    return;
+  }
+  const SCRIPT_VERSION = '2.7.1';
+  const SCRIPT_RELEASED_AT = '2026-12-27 13:55:00 UTC+8';
+  // Draw once locally. The site may replace its head links as routes change.
+  let robotIcon='';
+  function installRobotIcon() {
+    const canvas=document.createElement('canvas');
+    canvas.width=canvas.height=192;
+    const ctx=canvas.getContext('2d');
+    if(!ctx)return;
+    ctx.scale(12,12);
+    function box(color,x,y,w,h,r){
+      ctx.fillStyle=color;
+      ctx.beginPath();
+      ctx.roundRect(x,y,w,h,r);
+      ctx.fill();
+    }
+    box('#087764',0,0,16,16,4);
+    box('#fff',7.3,2.5,1.4,3,0.6);
+    box('#ffda6b',6.6,1.2,2.8,2.8,1.4);
+    box('#b7f4dc',1,7,14,4,1.2);
+    box('#fff',2.5,4.8,11,8.6,2.6);
+    box('#113d3b',3.7,6.2,8.6,5.6,2);
+    for(const x of [5.4,9])box('#82ffcd',x,7.5,1.6,3,0.8);
+    const url=robotIcon=canvas.toDataURL();
+    function refresh(){
+      if(!document.head.querySelector('link[rel~="icon" i]')){
+        const link=document.createElement('link');
+        link.rel='icon';
+        document.head.append(link);
+      }
+      for(const link of document.head.querySelectorAll('link[rel~="icon" i],link[rel^="apple-touch-icon" i],link[rel="mask-icon" i]')){
+        if(link.type!=='image/png')link.type='image/png';
+        if(link.href!==url)link.href=url;
+      }
+    }
+    refresh();
+    new MutationObserver(refresh).observe(document.head,{childList:true,subtree:true,attributes:true,attributeFilter:['href','rel','type']});
+  }
+  try { installRobotIcon(); } catch { /* Cosmetic only. */ }
   const key = 'ssby-assistant-v1';
   const read = (name, fallback) => {
     try { return JSON.parse(localStorage.getItem(name)) ?? fallback; } catch { return fallback; }
@@ -74,8 +129,7 @@
     html.ssby-clean .ssby-promo {display:none!important}
     html.ssby-clean .chat-bottom-bar .send-btn {background:#126858!important}
     html.ssby-clean .chat-bottom-bar textarea {font-size:16px!important;line-height:1.5}
-    html.ssby-private body>:not(#ssby-tools){visibility:hidden!important}
-    html.ssby-private body {background:#f1f5f4!important}
+    #ssby-tools[data-covered] {z-index:2147483647!important}
   `;
   document.head.append(style);
   root.innerHTML = `
@@ -105,7 +159,20 @@
       details{border-top:1px solid var(--soft);margin-top:10px}
       summary{font-weight:600;line-height:44px;color:var(--accent)}
       textarea{resize:vertical;width:100%}#replies{display:grid;gap:6px}
-      #veil{position:fixed;inset:0;background:#f1f5f4;display:grid;place-items:center}
+      #veil{position:fixed;inset:0;background:var(--soft);display:grid;place-items:center;overflow:auto;
+        padding:20px;overscroll-behavior:contain;touch-action:pan-y;user-select:none}
+      #surface{width:min(360px,100%);background:var(--bg);border-radius:24px;padding:26px;
+        box-shadow:0 12px 44px #0c382d0d,0 1px 4px #0c382d08}
+      #surface header{justify-content:flex-start;gap:12px;margin-bottom:22px}
+      #surface header b{font-size:21px;letter-spacing:-.5px}
+      #surface header span{margin-left:auto;color:var(--muted);font-size:12px}
+      #surface .row{padding:14px 0;border-top:1px solid var(--soft);color:var(--muted)}
+      #surface strong{font-weight:550;color:var(--fg)}
+      #surface strong::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:7px;background:#91a6a1}
+      #surface strong[data-on]::before{background:#10af7e}
+      #surface strong[data-warn]::before{background:#dd8a1c}
+      #restore{width:100%;margin-top:14px;color:var(--accent);font-weight:600}
+      #restore kbd{font:12px system-ui;margin-left:10px;color:var(--muted)}
     </style>
     <button id="pill" title="点击打开，拖动调整位置"></button>
     <section id="panel" hidden>
@@ -143,7 +210,18 @@
         <small>最近 30 天，按本地时间每两小时统计。仅保存计数、等待时长、设置和自定义回复，统计不保存聊天记录。手机转发另行授权。</small>
         <button id="clear">清空本地统计</button></details>
     </section>
-    <div id="veil" hidden><button>恢复显示 · Alt+H</button></div>`;
+    <div id="veil">
+      <section id="surface" aria-label="通知bot 状态">
+        <header><img width="44" height="44" alt=""><b>通知bot</b><span>v${SCRIPT_VERSION}</span></header>
+        <div role="status">
+          <div class="row">运行状态<strong id="service">准备中</strong></div>
+          <div class="row">消息转发<strong id="transport">连接中</strong></div>
+        </div>
+        <button id="restore">显示原网页<kbd>Alt + H</kbd></button>
+      </section>
+    </div>`;
+  if(robotIcon)$('#surface img').src=robotIcon;
+  else $('#surface img').hidden=true;
   document.body.append(host);
   const pill = $('#pill'), panel = $('#panel');
   // Older installations may still be registered under the previous script name.
@@ -161,7 +239,7 @@
   }
   checkLegacy();
   setTimeout(checkLegacy,1000);
-  let leader = false, release, requesting = false, masked = false;
+  let leader = false, release, requesting = false, covered = true;
   let total = 0, status = '', previousTitle;
   let stats = read(key + '-stats', {});
   function report() {
@@ -202,13 +280,13 @@
   }
   function show(text) {
     if (status !== text) { status = text; $('#status').textContent = text; }
-    const label = masked ? '' : paused ? '已暂停' : text.startsWith('请完成') ? '待验证' : !leader ? '待机' : '通知bot · '+total;
+    const label = paused ? '已暂停' : text.startsWith('请完成') ? '待验证' : !leader ? '待机' : '通知bot · '+total;
     if (pill.textContent !== label) pill.textContent = label;
     $('#pause').textContent = paused ? '继续匹配' : '暂停匹配';
   }
   function openPanel(open) {
     panel.hidden = !open;
-    pill.hidden = open;
+    pill.hidden = open || covered;
     if (open) syncStats();
   }
   let drag, moved = false;
@@ -470,7 +548,7 @@
     if (!navigator.locks) { show('浏览器不支持多标签互斥，自动操作已停用'); return; }
     requesting=true;
     navigator.locks.request(key,{ifAvailable:true},async lock=>{
-      if (!lock || masked || !route()) return;
+      if (!lock || !route()) return;
       stats=read(key+'-stats',stats);
       leader=true;
       await new Promise(resolve=>{ release=resolve; });
@@ -500,20 +578,61 @@
     }
   }
   $('#pause').onclick=()=>pause(!paused,paused?'准备匹配':'已手动暂停');
-  function veil() {
-    masked=!masked;
-    document.documentElement.classList.toggle('ssby-private',masked);
-    $('#veil').hidden=!masked;
-    openPanel(false);
-    tick();
-  }
-  $('#hide').onclick=$('#veil button').onclick=veil;
-  addEventListener('keydown',e=>{
-    if (e.altKey && e.code==='KeyH' && !e.repeat && (route() || masked)) {
-      e.preventDefault(); veil();
+  // Cover only the screen. DOM visibility, the tab lock and room identity
+  // must remain intact for mobile replies and website confirmation dialogs.
+  function drawStatus(){
+    if(!covered)return;
+    function set(el,text,on,warn=false){
+      if(el.textContent!==text)el.textContent=text;
+      el.toggleAttribute('data-on',on);
+      el.toggleAttribute('data-warn',warn);
     }
-    if (e.key==='Escape' && !panel.hidden) openPanel(false);
-  });
+    const online=navigator.onLine, active=route()&&leader&&online&&!blocked&&
+      (options.background||!document.hidden);
+    set($('#service'),!online?'网络已断开':blocked?'需要验证':!active?'待机':paused?'已暂停匹配':'运行中',
+      active&&!paused,blocked||!online);
+    const info=$('#relay-info').textContent;
+    const connected=active&&/^(实时连接|HTTP 转发)/.test(info);
+    const failed=/错误|中断|暂不可用|无油猴/.test(info);
+    set($('#transport'),!online?'离线':blocked?'等待验证':!active?'待机':connected?'已连接':
+      failed?'连接异常':$('#relay').textContent==='配对手机聊天'?'未开启':'连接中',connected,failed||!online);
+  }
+  function cover(value){
+    covered=value;
+    host.toggleAttribute('data-covered',covered);
+    host.hidden=!route()&&!covered;
+    $('#veil').hidden=!covered;
+    openPanel(false);
+    if(covered){
+      document.activeElement?.blur?.();
+      drawStatus();
+    }
+  }
+  $('#hide').onclick=()=>cover(true);
+  $('#restore').onclick=()=>cover(false);
+  addEventListener('keydown',e=>{
+    if(e.altKey&&e.code==='KeyH'){
+      e.preventDefault();e.stopImmediatePropagation();
+      if(!e.repeat)cover(!covered);
+      return;
+    }
+    if(covered){
+      if(e.key==='Tab'){
+        e.preventDefault();
+        $('#restore').focus({preventScroll:true});
+      }
+      if(!e.ctrlKey&&!e.metaKey&&!e.altKey){
+        e.stopImmediatePropagation();
+        if(root.activeElement!==$('#restore'))e.preventDefault();
+      }
+      return;
+    }
+    if(e.key==='Escape'&&!panel.hidden)openPanel(false);
+  },true);
+  addEventListener('focusin',e=>{
+    if(covered&&e.target!==host)e.target.blur?.();
+  },true);
+  cover(true);
   addEventListener('pagehide',relinquish);
   document.addEventListener('click',e=>{
     if (!leader || !e.isTrusted || !e.target.closest?.('.chat-bottom-bar')) return;
@@ -534,7 +653,7 @@
   async function send(text,auto) {
     const area=bar();
     const field=area && one('textarea',area);
-    if (!field || field.disabled || field.value || sending || masked || captcha() ||
+    if (!field || field.disabled || field.value || sending || captcha() ||
         !one('.leave-btn',area) || (auto && (hasMessages() || gender()!=='f'))) return;
     sending=true;
     const fill=value=>{
@@ -546,7 +665,7 @@
       await new Promise(r=>setTimeout(r,120));
       if (!field.isConnected || field.value!==text) return;
       const button=one('.send-btn',area);
-      if (!button || !route() || masked || captcha() || bar()!==area ||
+      if (!button || !route() || captcha() || bar()!==area ||
           (auto && (!options.greet || paused || !leader || phase!=='paired' || gender()!=='f' || hasMessages()))) {
         fill('');
         return;
@@ -564,12 +683,13 @@
   function tick() {
     const active=route();
     if(!blocked&&document.title!=='通知bot')document.title='通知bot';
-    host.hidden=!active && !masked;
+    host.hidden=!active && !covered;
     document.documentElement.classList.toggle('ssby-clean',active && !!options.clean);
     if (active && options.clean) {
       for (const link of document.querySelectorAll('a[href*="knot.chat"]')) link.classList.add('ssby-promo');
     }
-    blocked=active && !masked && captcha();
+    blocked=active && captcha();
+    drawStatus();
     if (blocked && options.verify) {
       if (previousTitle===undefined) previousTitle=document.title;
       if (document.title!=='通知bot · 待验证') document.title='通知bot · 待验证';
@@ -581,7 +701,7 @@
       if (leader) relinquish();
       return;
     }
-    if (masked || blocked || (!options.background && document.hidden)) {
+    if (blocked || (!options.background && document.hidden)) {
       candidate='';
       if (!blocked && (phase==='waiting' || phase==='starting')) { fresh=false; change('idle'); }
       show(blocked?'请完成验证，自动操作已暂停':'暂时停止操作');
@@ -877,7 +997,7 @@
              (current.classList.contains('chat-ended')||one('.partner-left-controls',current)||
               one('.rematch-btn',current)||one('.cancel-btn',current)))return 'shown';
           if(room!==cmd.room||leave!==button||!button.isConnected||area!==current||
-              one('.leave-btn',area)!==button||!leader||masked||captcha()||!route()||
+              one('.leave-btn',area)!==button||!leader||captcha()||!route()||
               !selected(gender())||!navigator.onLine||!token||token!==original||retired)return 'failed';
           const modal=dialog();
           if(modal){
@@ -917,7 +1037,7 @@
     const dialog=()=>[...document.querySelectorAll('uni-modal,.uni-modal,[role="dialog"],.uni-popup__wrapper')].find(onscreen);
     function inspect() {
       if(!token||!route()||retired||!navigator.onLine||!leader)return '';
-      if(masked||captcha()||(!options.background&&document.hidden))return 'blocked';
+      if(captcha()||(!options.background&&document.hidden))return 'blocked';
       const area=bar();
       if(paused&&(!area||!one('.leave-btn',area)||phase!=='paired'||!selected(gender())))return 'paused';
       if(!area)return 'blocked';
@@ -962,7 +1082,7 @@
           !folded.querySelector('a,button,input,iframe,img,video,audio,.report-button')&&
           /内容可能引起不适|已暂时隐藏/.test(warning)&&
           /暂时隐藏|点击(?:查看|显示|展开)|已隐藏/.test(warning)&&
-          state==='paired'&&token&&leader&&!masked&&!ending&&bar()===activeBar&&
+          state==='paired'&&token&&leader&&!ending&&bar()===activeBar&&
           one('.leave-btn',activeBar)===leave&&!dialog()){
         opened.add(folded);
         folded.click();
@@ -1067,7 +1187,7 @@
   tick();
   // A short-lived match can end between throttled background timer callbacks.
   const observer=new MutationObserver(changes=>{
-    if (!leader || masked || (!options.background && document.hidden)) return;
+    if (!leader || (!options.background && document.hidden)) return;
     const region='.chat-status-container,.chat-bottom-bar,uni-modal,.uni-modal,[role="dialog"]';
     const relevant=changes.some(change=>{
       const el=change.target.nodeType===1 ? change.target : change.target.parentElement;
@@ -1088,7 +1208,7 @@
   let lastScan=0;
   setInterval(()=>{
     const now=Date.now();
-    const fast=leader && !paused && !masked && !blocked &&
+    const fast=leader && !paused && !blocked &&
       (phase==='skipping' || phase==='starting' || phase==='exiting' ||
        (candidate && (!selected(candidate) || !sent)));
     if (now-lastScan < (fast ? 45 : 240)) return;
