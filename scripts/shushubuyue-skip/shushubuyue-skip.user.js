@@ -2,10 +2,10 @@
 // @name         叔叔不约 · 自动跳过男生
 // @name:en      Shushubuyue Chat Assistant
 // @namespace    https://scripts.fulafu.com/
-// @version      1.6.2
-// @lastUpdated  2026-12-26 20:32
-// @description  跳过男生并重新匹配，新匹配到女生时自动发送一次「你好呀」。支持超时重试、零等待跳过、可选匹配推送、精简界面、快捷回复与本地统计。
-// @description:en Skip male matches, rematch and greet new female matches once with “你好呀”. Includes automatic retries, optional match notifications, four speeds including zero delay, a compact chat layout, saved replies and local statistics.
+// @version      2.3.0
+// @lastUpdated  2026-12-27 11:01
+// @description  跳过男生并重新匹配，新匹配到女生时自动发送一次「你好呀」。支持超时重试、零等待跳过、可选匹配推送、精简界面、快捷回复与本地统计。可选手机文字转发，默认关闭。
+// @description:en Skip male matches, rematch and greet new female matches once with “你好呀”. Includes automatic retries, optional match notifications, four speeds including zero delay, a compact chat layout, saved replies and local statistics. Optional paired phone relay.
 // @author       ZhangNingYA
 // @homepageURL  https://scripts.fulafu.com/scripts/shushubuyue-skip/
 // @updateURL    https://scripts.fulafu.com/scripts/shushubuyue-skip/shushubuyue-skip.user.js
@@ -22,6 +22,8 @@
 
 (() => {
   'use strict';
+  const SCRIPT_VERSION = '2.3.0';
+  const SCRIPT_RELEASED_AT = '2026-12-27 11:01:00 UTC+8';
   const key = 'ssby-assistant-v1';
   const read = (name, fallback) => {
     try { return JSON.parse(localStorage.getItem(name)) ?? fallback; } catch { return fallback; }
@@ -38,6 +40,8 @@
   const day = () => new Date().toLocaleDateString('sv-SE');
   const host = document.createElement('div');
   host.id = 'ssby-tools';
+  host.dataset.version=SCRIPT_VERSION;
+  host.dataset.releasedAt=SCRIPT_RELEASED_AT;
   const root = host.attachShadow({mode:'open'});
   const $ = selector => root.querySelector(selector);
   const style = document.createElement('style');
@@ -98,7 +102,7 @@
     </style>
     <button id="pill" title="点击打开，拖动调整位置"></button>
     <section id="panel" hidden>
-      <header><b>聊天助手</b><button id="close">收起</button></header>
+      <header><b>聊天助手 ${SCRIPT_VERSION}</b><button id="close">收起</button></header>
       <div id="status"></div><small id="last" hidden></small>
       <div class="row"><button id="pause"></button><button id="hide">隐藏 · Alt+H</button></div>
       <div id="stats"></div>
@@ -107,6 +111,10 @@
       </div>
       <small id="timing"></small>
       <details open><summary>快捷回复 · 点击立即发送</summary><div id="replies"></div></details>
+      <details><summary>手机文字转发</summary>
+        <button id="relay">配对手机聊天</button>
+        <small id="relay-info" role="status"></small>
+      </details>
       <details><summary>匹配通知</summary>
         <button id="notify">设置通知地址</button>
         <small>仅新匹配女生时推送一次，不发送聊天内容。留空关闭。</small>
@@ -120,7 +128,7 @@
         <button id="save">保存回复 · 每行一句</button>
       </details>
       <details><summary>时段分析</summary><div id="hours"></div>
-        <small>最近 30 天，按本地时间每两小时统计。仅保存计数、等待时长、设置和自定义回复，不保存聊天记录。</small>
+        <small>最近 30 天，按本地时间每两小时统计。仅保存计数、等待时长、设置和自定义回复，统计不保存聊天记录。手机转发另行授权。</small>
         <button id="clear">清空本地统计</button></details>
     </section>
     <div id="veil" hidden><button>恢复显示 · Alt+H</button></div>`;
@@ -350,6 +358,10 @@
   function retryDue(delay) {
     return Date.now()-since >= Math.min(60000,delay*2**Math.min(3,retryCount));
   }
+  // 3, 6, then 12 seconds. Keep retrying while the same match is eligible.
+  function skipRetryDue() {
+    return Date.now()-since >= 3000 * 2**Math.min(2,retryCount);
+  }
   function retry(button,reason) {
     if (!enabled(button)) return;
     since=Date.now();
@@ -422,6 +434,15 @@
     else if (/^(重新|开始)匹配$/.test(t)) waiting();
   },true);
   const hasMessages = () => !!document.querySelector('.messages-container :is(.self-message-bubble,.partner-message-bubble,.chat-sticker-message)');
+  // A stranger speaking first does not mean the local user took over.
+  // Keep hasMessages() unchanged for the automatic greeting.
+  function protectConversation(area) {
+    const own = sending || area.querySelector('textarea')?.value ||
+      [...document.querySelectorAll('.messages-container')].some(list =>
+        visible(list) && list.querySelector('.self-message-bubble, :is(.self-message,.self-message-row,.message-self,.is-self) .chat-sticker-message,.chat-sticker-message.is-self'));
+    if (own) show('你已发送消息或正在输入，已停止自动离开');
+    return !!own;
+  }
   async function send(text,auto) {
     const area=bar();
     const field=area && one('textarea',area);
@@ -496,14 +517,16 @@
       }
       return;
     }
-    const modal=one('uni-modal') || one('.uni-modal') || one('[role="dialog"]');
+    const modal=[...document.querySelectorAll('uni-modal,.uni-modal,[role="dialog"]')].find(onscreen);
     if (modal) {
       if (phase==='skipping' && modal.innerText.includes('确定要结束当前聊天吗') &&
           area && skipButton===one('.leave-btn',area) && gender()==='m') {
+        if (protectConversation(area)) return;
         const ok=modal.querySelector('.uni-modal__btn_primary') || action(modal,'确认离开');
         if (enabled(ok) && ok.textContent.trim()==='确认离开' &&
-            (!confirmedAt || retryDue(12000))) {
+            (!confirmedAt || skipRetryDue())) {
           if (confirmedAt) { retryCount++; recovery('重新确认离开'); }
+          else retryCount=0; // Confirmation starts a new retry window.
           confirmedAt=since=now;
           ok.click();
         }
@@ -552,11 +575,11 @@
     if (!leave || leave.textContent.trim()!=='离开') { candidate=''; return; }
     if (phase==='skipping') {
       if (leave===skipButton && gender()==='m') {
-        if (retryDue(12000) && !area.querySelector('textarea')?.value && !hasMessages()) {
+        if (protectConversation(area)) return;
+        if (skipRetryDue() && enabled(leave)) {
           confirmedAt=0;
+          show('重试离开，等待网站响应');
           retry(leave,'离开未响应');
-        } else if (now-since>12000 && (hasMessages() || area.querySelector('textarea')?.value)) {
-          show('已有聊天内容，停止重试离开');
         }
         return;
       }
@@ -578,7 +601,7 @@
     }
     if (!ready(sex,sex==='m' ? speeds[options.speed].skip : 800)) return;
     if (sex==='m') {
-      if (!enabled(leave)) return;
+      if (protectConversation(area) || !enabled(leave)) return;
       show('准备跳过男生');
       change('skipping');
       confirmedAt=0;
@@ -596,6 +619,173 @@
       sent=true;
       if (now-since<15000) send('你好呀',true);
     }
+  }
+  // Optional private relay. The key remains in the userscript manager, never the page.
+  function installRelay() {
+    const cfg = 'ssby-relay-key-v2';
+    const parsePairing = code => /^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?):([\w-]{3,80})$/.exec(String(code || '').trim());
+    let origin = '';
+    const id = () => typeof crypto.randomUUID==='function' ? crypto.randomUUID() :
+      Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('');
+    const owner = id();
+    let token = '', state = '', room = id(), leave = null, activeBar = null;
+    let busy = false, due = 0, epoch = 0, sentEcho = null, retired = false;
+    let observed = new WeakMap(), ledger = new Set(), pending = [];
+    const hint = text => { if ($('#relay-info').textContent!==text) $('#relay-info').textContent=text; };
+    const sleep = n => new Promise(r=>setTimeout(r,n));
+    const now = () => Date.now();
+    const resetRoom = () => {
+      room=id(); epoch++; leave=activeBar=null; state=''; due=0;
+      observed=new WeakMap(); ledger=new Set(); pending=[]; sentEcho=null;
+    };
+    function configure(code) {
+      const pair=parsePairing(code);
+      origin=pair ? 'https://'+pair[1]+'.fulafu.com' : '';
+      token=pair ? pair[2] : '';
+      resetRoom();
+      $('#relay').textContent=token?'关闭聊天转发':'配对手机聊天';
+      hint(token?'等待当前聊天页面':'默认关闭。开启后，文字消息将同步到你的私人服务器。');
+    }
+    if(typeof GM_xmlhttpRequest!=='function'){hint('无油猴网络权限，匹配继续运行');return;}
+    try { configure(GM_getValue(cfg,'')); } catch { configure(''); }
+    $('#relay').onclick=e=>{
+      if(!e.isTrusted)return;
+      if(token){
+        if(confirm('关闭手机转发并移除这个浏览器的配对码？')){
+          GM_setValue(cfg,'');configure('');
+        }
+        return;
+      }
+      const k=prompt('仅在自己的设备上启用。会将网页收发的文字同步到私人服务器，并允许已配对的手机回复文字。请遵守网站规则，尊重对方隐私。粘贴本机配对码（服务子域名:密码）：');
+      if(k===null)return;
+      if(!parsePairing(k)){hint('配对码格式有误，请重新复制');return;}
+      GM_setValue(cfg,k.trim());configure(k.trim());
+    };
+    const api=(path,data)=>new Promise((resolve,reject)=>{
+      GM_xmlhttpRequest({method:'POST',url:origin+'/chat/'+path,
+        anonymous:true,redirect:'error',timeout:8500,
+        headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},
+        data:JSON.stringify(data),onerror:reject,onabort:reject,ontimeout:reject,
+        onload:r=>{
+          try{
+            const result=JSON.parse(r.responseText);
+            if(r.status===200)resolve(result);
+            else reject(new Error(result.error||String(r.status)));
+          }catch(err){reject(err);}
+        }});
+    });
+    const dialog=()=>[...document.querySelectorAll('uni-modal,.uni-modal,[role="dialog"],.uni-popup__wrapper')].find(onscreen);
+    function inspect() {
+      if(!token||!route()||retired||!navigator.onLine||(!paused&&!leader))return '';
+      if(masked||captcha()||(!options.background&&document.hidden)||dialog())return 'blocked';
+      if(paused)return 'paused';
+      const area=bar();
+      if(!area)return 'blocked';
+      if(one('.partner-left-controls > uni-view',area)||area.classList.contains('chat-ended'))return 'ended';
+      const button=one('.leave-btn',area);
+      if(phase==='paired' && button?.textContent.trim()==='离开' && gender()==='f' &&
+        !area.querySelector('.rematch-btn') && one('textarea',area))return 'paired';
+      if(phase==='idle' && one('.rematch-btn',area))return 'idle';
+      return 'waiting';
+    }
+    function refreshState(){
+      const next=inspect(), area=bar(), button=area&&one('.leave-btn',area);
+      if(next!==state || (next==='paired' && (area!==activeBar || leave!==button))){
+        resetRoom(); state=next;
+        if(next==='paired'){activeBar=area;leave=button;}
+      }
+    }
+    const valid=(cmd,deadline)=>!!token && room===cmd.room && now()<deadline &&
+      inspect()===state && (state!=='paired'||(leader&&bar()===activeBar&&one('.leave-btn',activeBar)===leave));
+    const nodes=()=>[...document.querySelectorAll('.messages-container :is(.partner-message-bubble,.self-message-bubble)')]
+      .filter(n=>visible(n)&&!n.closest('.chat-sticker-message')&&!n.querySelector('img,video,audio,.chat-sticker-message'));
+    const textOf=n=>(n.innerText||n.textContent||'').trim();
+    function own(n){return n.matches('.self-message-bubble');}
+    function collect(){
+      const counts=new Map();
+      for(const n of nodes()){
+        if(pending.length>=40)break;
+        const text=textOf(n).slice(0,4000);
+        if(!text)continue;
+        const direction=own(n)?'web':'in',signature=direction+'|'+text;
+        const occ=(counts.get(signature)||0)+1;counts.set(signature,occ);
+        const key=n.dataset.messageId||n.closest('[data-message-id]')?.dataset.messageId||signature+'|'+occ;
+        if(observed.get(n)===signature||ledger.has(key))continue;
+        observed.set(n,signature);ledger.add(key);
+        if(direction==='web'&&sentEcho&&sentEcho.until>now()&&text===sentEcho.body){
+          sentEcho=null;continue;
+        }
+        pending.push({id:id(),direction,kind:'text',body:text});
+      }
+    }
+    async function reply(cmd,deadline){
+      if(cmd.kind!=='text'||typeof cmd.body!=='string'||!cmd.body.trim()||
+         state!=='paired'||sending||!valid(cmd,deadline))return 'failed';
+      const area=activeBar,field=one('textarea',area);
+      if(!field||field.disabled||field.value||(field.maxLength>0&&cmd.body.length>field.maxLength))return 'failed';
+      const before=new Set(nodes());
+      const fill=value=>{field.value=value;field.dispatchEvent(new Event('input',{bubbles:true}));};
+      sending=true;
+      try{
+        fill(cmd.body);
+        await sleep(140);
+        const sendButton=one('.send-btn',area);
+        if(!valid(cmd,deadline)||!field.isConnected||field.value!==cmd.body||!enabled(sendButton)){
+          if(field.isConnected&&field.value===cmd.body)fill('');
+          return 'failed';
+        }
+        sendButton.click();
+        sentEcho={body:cmd.body.trim(),until:now()+8000};
+        for(let i=0;i<18&&room===cmd.room;i++){
+          if(nodes().some(n=>!before.has(n)&&own(n)&&textOf(n)===cmd.body.trim()))return 'shown';
+          await sleep(100);
+        }
+        return 'clicked';
+      }finally{sending=false;}
+    }
+    async function pump(){
+      if(!token||busy||!route())return;
+      refreshState();
+      if(!state||now()<due)return;
+      busy=true;
+      const gen=epoch;
+      try{
+        if(state==='paired')collect();
+        const batch=pending.slice(0,12);
+        const start=now(),res=await api('sync',{owner,room,state,events:batch});
+        if(gen!==epoch)return;
+        pending.splice(0,batch.length);
+        hint('已连接手机服务 · '+(state==='paired'?'聊天中':state==='paused'?'已暂停':state==='blocked'?'等待网页恢复':'等待匹配'));
+        due=now()+(pending.length?0:state==='paired'?900:2600);
+        const cmd=res.command;
+        if(cmd){
+          const deadline=start+Math.min(18,cmd.remaining)*1000;
+          let status='failed';
+          try{
+            status=await reply(cmd,deadline);
+          }catch{}
+          if(token&&gen===epoch)await api('ack',{room:cmd.room,id:cmd.id,owner,status});
+          due=0;
+        }
+      }catch(err){
+        if(err.message==='rotate')resetRoom();
+        else hint(err.message==='another_browser'?'另一网页正在转发':err.message==='401'?'配对码错误':'手机服务连接中断，等待重试');
+        due=now()+3500;
+      }finally{busy=false;}
+    }
+    new MutationObserver(changes=>{
+      if(!token||!route())return;
+      if(leave&&changes.some(c=>[...c.removedNodes].some(n=>n===leave||n.contains?.(leave)))){
+        resetRoom();
+      }
+      refreshState();
+      if(state==='paired'&&changes.some(c=>c.target.parentElement?.closest('.messages-container')||c.target.closest?.('.messages-container')))due=0;
+    }).observe(document.body,{subtree:true,childList:true,characterData:true});
+    addEventListener('pagehide',()=>{retired=true;resetRoom();});
+    addEventListener('pageshow',()=>{retired=false;});
+    addEventListener('hashchange',resetRoom);
+    addEventListener('offline',resetRoom);
+    setInterval(()=>pump().catch(()=>{due=now()+3000;hint('转发暂不可用，匹配继续运行');}),280);
   }
   tick();
   // A short-lived match can end between throttled background timer callbacks.
@@ -628,4 +818,6 @@
     lastScan=now;
     tick();
   },50);
+  // Matching must remain functional if any optional relay API fails at startup.
+  try{installRelay();}catch{ $('#relay-info').textContent='转发初始化失败，匹配继续运行'; }
 })();
