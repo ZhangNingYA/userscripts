@@ -2,8 +2,8 @@
 // @name         通知bot
 // @name:en      通知bot
 // @namespace    https://scripts.fulafu.com/
-// @version      2.7.2
-// @lastUpdated  2026-12-27 14:01
+// @version      2.7.3
+// @lastUpdated  2026-12-27 14:16
 // @description  电脑默认显示通知bot状态页，手机保留网页。自动匹配、快捷回复和可选手机转发。配对后同步匹配资料，自动展开带提示的对方文字，支持回复、暂停匹配、继续匹配和离开对话。
 // @description:en A desktop status screen and a robot tab icon. Mobile browsers keep the original page. Automatic matching, saved replies and optional real-time text relay. Pair a phone to receive match details and automatically revealed text, reply, pause or resume matching and leave the current conversation.
 // @author       ZhangNingYA
@@ -50,8 +50,8 @@
     },{once:true});
     return;
   }
-  const SCRIPT_VERSION = '2.7.2';
-  const SCRIPT_RELEASED_AT = '2026-12-27 14:01:00 UTC+8';
+  const SCRIPT_VERSION = '2.7.3';
+  const SCRIPT_RELEASED_AT = '2026-12-27 14:16:00 UTC+8';
   // Draw once locally. The site may replace its head links as routes change.
   let robotIcon='';
   function installRobotIcon() {
@@ -1115,6 +1115,18 @@
         pending.push({id:id(),direction,kind:'text',body:text});
       }
     }
+    // Resolve in the same event loop turn when the site is ready. Background
+    // tabs can throttle timers, so observe the actual button and message DOM.
+    function waitForChange(scope,ready,limit){
+      if(ready()||limit<=0)return Promise.resolve();
+      return new Promise(resolve=>{
+        const observer=new MutationObserver(()=>{if(ready())finish();});
+        function finish(){observer.disconnect();clearTimeout(timer);resolve();}
+        const timer=setTimeout(finish,limit);
+        observer.observe(scope,{childList:true,subtree:true,characterData:true,
+          attributes:true,attributeFilter:['disabled','aria-disabled','class','style']});
+      });
+    }
     async function reply(cmd,deadline){
       if(cmd.kind!=='text'||typeof cmd.body!=='string'||!cmd.body.trim()||
          state!=='paired'||sending||dialog()||!valid(cmd,deadline))return 'failed';
@@ -1125,19 +1137,19 @@
       sending=true;
       try{
         fill(cmd.body);
-        await sleep(140);
+        await Promise.resolve(); // allow the framework's queued input update
+        await waitForChange(area,()=>room!==cmd.room||!field.isConnected||field.value!==cmd.body||
+          enabled(one('.send-btn',area)),Math.min(700,deadline-now()));
         const sendButton=one('.send-btn',area);
-        if(dialog()||!valid(cmd,deadline)||!field.isConnected||field.value!==cmd.body||!enabled(sendButton)){
-          if(field.isConnected&&field.value===cmd.body)fill('');
+        if(dialog()||!valid(cmd,deadline)||!field.isConnected||field.disabled||field.value!==cmd.body||!enabled(sendButton)){
+          if(room===cmd.room&&area===activeBar&&field.isConnected&&field.value===cmd.body)fill('');
           return 'failed';
         }
         sendButton.click();
         sentEcho={body:cmd.body.trim(),until:now()+8000};
-        for(let i=0;i<18&&room===cmd.room;i++){
-          if(nodes().some(n=>!before.has(n)&&own(n)&&textOf(n)===cmd.body.trim()))return 'shown';
-          await sleep(100);
-        }
-        return 'clicked';
+        const echoed=()=>nodes().some(n=>!before.has(n)&&own(n)&&textOf(n)===cmd.body.trim());
+        await waitForChange(document.body,()=>room!==cmd.room||echoed(),Math.min(1800,deadline-now()));
+        return room===cmd.room&&echoed()?'shown':'clicked';
       }finally{sending=false;}
     }
     let pendingMatch=null;
