@@ -2,8 +2,8 @@
 // @name         通知bot
 // @name:en      通知bot
 // @namespace    https://scripts.fulafu.com/
-// @version      2.9.0
-// @lastUpdated  2026-12-27 17:02
+// @version      2.9.1
+// @lastUpdated  2026-12-27 17:21
 // @description  电脑默认显示通知bot状态页，手机保留网页。自动匹配、可选手机转发和 3 至 6 行快捷回复。隐藏匹配成功提示及自动跳过弹窗，支持同步问候语。配对后同步匹配资料和网页上的送达、已读回执，自动展开带提示的对方文字，支持回复、暂停匹配、继续匹配和离开对话。新发文字明确提示点击重试时，在同一对话中自动重试一次，可能重复送达。
 // @description:en A desktop status screen and a robot tab icon. Mobile browsers keep the original page. Automatic matching, saved replies with adjustable rows and optional real-time text relay. Pair a phone to receive match details, delivery and read receipts, and automatically revealed text, reply, pause or resume matching and leave the current conversation. Retries a new text once in the same conversation only if the site offers retry. Duplicates are possible.
 // @author       ZhangNingYA
@@ -50,8 +50,8 @@
     },{once:true});
     return;
   }
-  const SCRIPT_VERSION = '2.9.0';
-  const SCRIPT_RELEASED_AT = '2026-12-27 17:02:00 UTC+8';
+  const SCRIPT_VERSION = '2.9.1';
+  const SCRIPT_RELEASED_AT = '2026-12-27 17:21:00 UTC+8';
   // Draw once locally. The site may replace its head links as routes change.
   let robotIcon='';
   function installRobotIcon() {
@@ -1325,9 +1325,28 @@
         receiptQueue.set(entry.id,receiptStates[rank]);
       }
     }
+    // The site replaces the optimistic row when it receives the server echo.
+    // In this room, reconnect only an unambiguous replacement: same text,
+    // same ordinal, and every other identical bubble still in its original slot.
+    function isReplacement(entry,n,twins){
+      if(!twins||twins.length!==entry.group.length)return false;
+      for(let i=0;i<twins.length;i++){
+        const other=twins[i];
+        if(other===n){
+          if(entry.group[i]!==entry)return false;
+        }else if(observed.get(other)!==entry.group[i])return false;
+      }
+      return true;
+    }
     function collect(){
-      const counts=new Map();
-      for(const n of nodes()){
+      const counts=new Map(),bubbles=nodes(),groups=new Map();
+      for(const n of bubbles){
+        if(!own(n)||n.closest('[data-message-id]')?.dataset.messageId)continue;
+        const body=plain(n).slice(0,4000);
+        if(!groups.has(body))groups.set(body,[]);
+        groups.get(body).push(n);
+      }
+      for(const n of bubbles){
         if(pending.length>=40)break;
         const text=textOf(n).slice(0,4000);
         if(!text)continue;
@@ -1338,12 +1357,16 @@
         let entry=observed.get(n);
         if(!entry||entry.signature!==signature||entry.stable!==stable){
           entry=ledger.get(key);
-          // A remounted, ambiguous duplicate must not take another bubble's receipt.
-          if(entry&&(!stable||entry.signature!==signature))continue;
+          if(entry&&entry.signature!==signature)continue;
+          if(entry&&!stable&&(!own(n)||!isReplacement(entry,n,groups.get(text))))continue;
           if(!entry){
             const echo=direction==='web'&&sentEcho&&sentEcho.until>now()&&text===sentEcho.body&&
               !sentEcho.before.has(n);
             entry={id:echo?sentEcho.id:id(),signature,stable,rank:0};
+            if(!stable&&direction==='web'){
+              entry.group=ledger.get(signature+'|1')?.group||[];
+              entry.group.push(entry);
+            }
             ledger.set(key,entry);
             if(echo)sentEcho=null;
             else pending.push({id:entry.id,direction,kind:'text',body:text});
