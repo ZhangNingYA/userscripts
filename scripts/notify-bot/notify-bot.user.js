@@ -2,10 +2,10 @@
 // @name         通知bot
 // @name:en      通知bot
 // @namespace    https://scripts.fulafu.com/
-// @version      2.4.1
-// @lastUpdated  2026-12-27 12:52
-// @description  自动匹配、快捷回复和可选的手机文字转发。配对后支持实时收发和断开当前对话。
-// @description:en Automatic matching, saved replies and optional real-time text relay. A paired phone can reply or end the current conversation.
+// @version      2.5.0
+// @lastUpdated  2026-12-27 13:06
+// @description  自动匹配、快捷回复和可选手机转发。配对后推送匹配资料，支持实时文字和断开对话。
+// @description:en Automatic matching, saved replies and optional real-time text relay. A paired phone can receive match profile alerts, reply or end the current conversation.
 // @author       ZhangNingYA
 // @homepageURL  https://scripts.fulafu.com/scripts/notify-bot/
 // @updateURL    https://scripts.fulafu.com/scripts/notify-bot/notify-bot.user.js
@@ -23,8 +23,8 @@
 
 (() => {
   'use strict';
-  const SCRIPT_VERSION = '2.4.1';
-  const SCRIPT_RELEASED_AT = '2026-12-27 12:52:00 UTC+8';
+  const SCRIPT_VERSION = '2.5.0';
+  const SCRIPT_RELEASED_AT = '2026-12-27 13:06:00 UTC+8';
   const key = 'ssby-assistant-v1';
   const read = (name, fallback) => {
     try { return JSON.parse(localStorage.getItem(name)) ?? fallback; } catch { return fallback; }
@@ -124,9 +124,10 @@
       <details open><summary>快捷回复 · 点击立即发送</summary><div id="replies"></div></details>
       <details><summary>手机文字转发</summary>
         <button id="relay">配对手机聊天</button>
+        <small>配对后，匹配成功会单独提醒，包含网页显示的性别、年龄段、地区和标签。额外通知不包含这些资料。</small>
         <small id="relay-info" role="status"></small>
       </details>
-      <details><summary>匹配通知</summary>
+      <details><summary>额外匹配通知</summary>
         <button id="notify">设置通知地址</button>
         <small>仅保留新匹配时推送一次，不发送聊天内容。留空关闭。</small>
         <div id="delivery" role="status"></div>
@@ -145,7 +146,21 @@
     <div id="veil" hidden><button>恢复显示 · Alt+H</button></div>`;
   document.body.append(host);
   const pill = $('#pill'), panel = $('#panel');
-  let paused = read('ssby-skip-paused', 0) === 1;
+  // Older installations may still be registered under the previous script name.
+  const pauseKey='notify-bot-paused-v2';
+  let paused=read(pauseKey,read('ssby-skip-paused',0))===1;
+  function checkLegacy(){
+    for(const h of document.querySelectorAll('#ssby-tools')){
+      if(h===host||h.dataset.version!=='2.3.0')continue;
+      const button=h.shadowRoot?.querySelector('#pause');
+      if(button?.textContent==='暂停匹配')button.click();
+      if(button?.textContent==='恢复匹配'&&h.shadowRoot?.querySelector('#relay')?.textContent==='配对手机聊天'){
+        h.style.display='none';
+      }
+    }
+  }
+  checkLegacy();
+  setTimeout(checkLegacy,1000);
   let leader = false, release, requesting = false, masked = false;
   let total = 0, status = '', previousTitle;
   let stats = read(key + '-stats', {});
@@ -310,10 +325,45 @@
     notifyLabel();
     $('#delivery').textContent=url?'下次保留新匹配时通知':'通知已关闭';
   };
+  // Only the partner's visible profile rows. Exclude tips, bios, messages and our own tags.
+  function matchFields(){
+    const fields=[];
+    function add(value){
+      const field=value.replace(/\s+/g,' ').trim();
+      if(field && field.length<=32 && !/^(?:未知|未填写|未设置|保密|暂无|[-—]+)$/.test(field) &&
+         !fields.includes(field) && fields.length<10)fields.push(field);
+    }
+    const rows=[...document.querySelectorAll('.chat-status-container .status-dot')]
+      .map(dot=>dot.nextElementSibling).filter(visible);
+    const header=rows.find(el=>/^对方信息[:：]$/.test(el.textContent.trim()));
+    const info=header?.nextElementSibling;
+    if(!visible(info))return fields;
+    const basic=info.innerText.trim().match(/^([男女]生)\s*(\d{1,3}(?:\s*[-~～至]\s*\d{1,3})?\s*岁?[以上下]*)?/);
+    if(basic){
+      add(basic[1]);
+      if(basic[2])add(basic[2]);
+    }
+    for(let el=info.nextElementSibling;el;el=el.nextElementSibling){
+      if(visible(el))add(el.innerText.replace(/^(?:地区|位置|IP属地)[:：]\s*/,''));
+    }
+    for(const row of rows){
+      if(!/^(?:对方地区|地区|IP属地|对方标签|共同标签|兴趣标签|标签|共同兴趣|共同话题|匹配标签)[:：]$/.test(row.textContent.trim()))continue;
+      for(let el=row.nextElementSibling;el;el=el.nextElementSibling){
+        if(visible(el))el.innerText.split(/[\n,，、|]+/).forEach(add);
+      }
+    }
+    const scope=header.closest('.chat-status-container');
+    for(const el of scope.querySelectorAll('.partner-tag,.partner-tags .tag,.common-tag,.interest-tag')){
+      if(visible(el)&&!el.closest('.messages-container,.self-tags'))add(el.innerText);
+    }
+    return fields;
+  }
+  let reportMatch=()=>{};
   let notified=false;
   function notifyMatch() {
     if (notified || !fresh) return;
     notified=true;
+    try{reportMatch();}catch{ /* Missing profile fields must not stop matching. */ }
     if (typeof GM_getValue!=='function') return;
     const url=GM_getValue('notifyUrl','');
     if (!url || typeof GM_xmlhttpRequest!=='function') return;
@@ -428,7 +478,7 @@
   }
   function pause(value,reason) {
     paused=value;
-    save('ssby-skip-paused',value?1:0);
+    save(pauseKey,value?1:0);
     relinquish();
     if (!value) { total=queueRetries=0; reconnectAt=0; }
     show(reason);
@@ -506,9 +556,9 @@
     blocked=active && !masked && captcha();
     if (blocked && options.verify) {
       if (previousTitle===undefined) previousTitle=document.title;
-      if (document.title!=='请完成验证') document.title='请完成验证';
+      if (document.title!=='通知bot · 待验证') document.title='通知bot · 待验证';
     } else if (previousTitle!==undefined) {
-      if (document.title==='请完成验证') document.title=previousTitle;
+      if (document.title==='通知bot · 待验证') document.title=previousTitle;
       previousTitle=undefined;
     }
     if (!active || paused) {
@@ -699,7 +749,7 @@
         }
         return;
       }
-      const k=prompt('仅在自己的设备上启用。会将网页收发的文字同步到私人服务器，并允许已配对的手机回复文字或断开当前对话。请遵守网站规则，尊重对方隐私。粘贴本机配对码（服务子域名:密码）：');
+      const k=prompt('仅在自己的设备上启用。会将网页显示的匹配资料和收发的文字同步到私人服务器，并允许已配对的手机回复文字或断开当前对话。请遵守网站规则，尊重对方隐私。粘贴本机配对码（服务子域名:密码）：');
       if(k===null)return;
       if(!parsePairing(k)){hint('配对码格式有误，请重新复制');return;}
       GM_setValue(cfg,k.trim());configure(k.trim());
@@ -878,6 +928,14 @@
         return 'clicked';
       }finally{sending=false;}
     }
+    let pendingMatch=null;
+    reportMatch=()=>{
+      if(!token||!leader||!route()||!selected(gender()))return;
+      const button=one('.leave-btn',bar());
+      if(!button)return;
+      pendingMatch={button,notice:{id:id(),fields:matchFields()}};
+      wake();
+    };
     async function pump(){
       if(!token||busy)return;
       if(!route()){if(socket)stopSocket();return;}
@@ -890,8 +948,11 @@
       try{
         if(state==='paired')collect();
         const batch=pending.slice(0,12);
-        const start=now(),res=await api('sync',{owner,room,state,canEnd:true,events:batch});
+        if(pendingMatch&&(!pendingMatch.button.isConnected||state==='ended'||state==='waiting'))pendingMatch=null;
+        const notice=state==='paired'&&pendingMatch?.button===leave?pendingMatch.notice:undefined;
+        const start=now(),res=await api('sync',{owner,room,state,canEnd:true,events:batch,match:notice});
         if(gen!==epoch)return;
+        if(notice&&pendingMatch?.notice===notice)pendingMatch=null;
         pending.splice(0,batch.length);
         hint((readySocket?'实时连接':'HTTP 转发')+' · '+(state==='paired'?'聊天中':state==='paused'?'已暂停':state==='blocked'?'等待网页恢复':'等待匹配'));
         due=now()+(pending.length?0:readySocket?6000:state==='paired'?900:2600);
