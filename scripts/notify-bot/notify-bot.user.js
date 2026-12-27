@@ -2,10 +2,10 @@
 // @name         通知bot
 // @name:en      通知bot
 // @namespace    https://scripts.fulafu.com/
-// @version      2.7.1
-// @lastUpdated  2026-12-27 13:55
-// @description  默认显示通知bot状态页，Alt+H 切换原网页。自动匹配、快捷回复和可选手机转发。配对后同步匹配资料，自动展开带提示的对方文字，支持回复、暂停匹配、继续匹配和离开对话。
-// @description:en A private status screen with a robot tab icon. Alt+H shows the original page. Automatic matching, saved replies and optional real-time text relay. Pair a phone to receive match details and automatically revealed text, reply, pause or resume matching and leave the current conversation.
+// @version      2.7.2
+// @lastUpdated  2026-12-27 14:01
+// @description  电脑默认显示通知bot状态页，手机保留网页。自动匹配、快捷回复和可选手机转发。配对后同步匹配资料，自动展开带提示的对方文字，支持回复、暂停匹配、继续匹配和离开对话。
+// @description:en A desktop status screen and a robot tab icon. Mobile browsers keep the original page. Automatic matching, saved replies and optional real-time text relay. Pair a phone to receive match details and automatically revealed text, reply, pause or resume matching and leave the current conversation.
 // @author       ZhangNingYA
 // @homepageURL  https://scripts.fulafu.com/scripts/notify-bot/
 // @updateURL    https://scripts.fulafu.com/scripts/notify-bot/notify-bot.user.js
@@ -23,7 +23,16 @@
 
 (function start() {
   'use strict';
+  // Use device signals, not window width. A narrow desktop window must stay covered.
+  const mobile=navigator.userAgentData?.mobile===true ||
+    /Android|iPhone|iPad|iPod|Mobile|IEMobile|Silk\/|HarmonyOS/i.test(navigator.userAgent) ||
+    (navigator.maxTouchPoints>1 && (/Mac/.test(navigator.platform) ||
+      (/Linux/.test(navigator.platform) && matchMedia('(pointer: coarse)').matches)));
   if(document.readyState==='loading'){
+    if(mobile){
+      document.addEventListener('DOMContentLoaded',start,{once:true});
+      return;
+    }
     // Paint a temporary cover before the SPA mounts, without changing its layout.
     const sheet=document.createElement('style');
     sheet.textContent='html::after{content:"";position:fixed;inset:0;background:#eff5f3;z-index:2147483647}';
@@ -41,8 +50,8 @@
     },{once:true});
     return;
   }
-  const SCRIPT_VERSION = '2.7.1';
-  const SCRIPT_RELEASED_AT = '2026-12-27 13:55:00 UTC+8';
+  const SCRIPT_VERSION = '2.7.2';
+  const SCRIPT_RELEASED_AT = '2026-12-27 14:01:00 UTC+8';
   // Draw once locally. The site may replace its head links as routes change.
   let robotIcon='';
   function installRobotIcon() {
@@ -171,14 +180,13 @@
       #surface strong::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:7px;background:#91a6a1}
       #surface strong[data-on]::before{background:#10af7e}
       #surface strong[data-warn]::before{background:#dd8a1c}
-      #restore{width:100%;margin-top:14px;color:var(--accent);font-weight:600}
-      #restore kbd{font:12px system-ui;margin-left:10px;color:var(--muted)}
+      #surface .row:last-child{padding-bottom:0}
     </style>
     <button id="pill" title="点击打开，拖动调整位置"></button>
     <section id="panel" hidden>
       <header><b>通知bot ${SCRIPT_VERSION}</b><button id="close">收起</button></header>
       <div id="status"></div><small id="last" hidden></small>
-      <div class="row"><button id="pause"></button><button id="hide">隐藏 · Alt+H</button></div>
+      <div class="row"><button id="pause"></button></div>
       <div id="target" class="row" role="group" aria-label="保留的匹配">
         <button data-target="f">只匹配女生</button><button data-target="m">只匹配男生</button>
       </div>
@@ -210,14 +218,13 @@
         <small>最近 30 天，按本地时间每两小时统计。仅保存计数、等待时长、设置和自定义回复，统计不保存聊天记录。手机转发另行授权。</small>
         <button id="clear">清空本地统计</button></details>
     </section>
-    <div id="veil">
+    <div id="veil" hidden>
       <section id="surface" aria-label="通知bot 状态">
         <header><img width="44" height="44" alt=""><b>通知bot</b><span>v${SCRIPT_VERSION}</span></header>
         <div role="status">
           <div class="row">运行状态<strong id="service">准备中</strong></div>
           <div class="row">消息转发<strong id="transport">连接中</strong></div>
         </div>
-        <button id="restore">显示原网页<kbd>Alt + H</kbd></button>
       </section>
     </div>`;
   if(robotIcon)$('#surface img').src=robotIcon;
@@ -239,7 +246,7 @@
   }
   checkLegacy();
   setTimeout(checkLegacy,1000);
-  let leader = false, release, requesting = false, covered = true;
+  let leader = false, release, requesting = false, covered = !mobile;
   let total = 0, status = '', previousTitle;
   let stats = read(key + '-stats', {});
   function report() {
@@ -608,31 +615,32 @@
       drawStatus();
     }
   }
-  $('#hide').onclick=()=>cover(true);
-  $('#restore').onclick=()=>cover(false);
-  addEventListener('keydown',e=>{
-    if(e.altKey&&e.code==='KeyH'){
-      e.preventDefault();e.stopImmediatePropagation();
-      if(!e.repeat)cover(!covered);
-      return;
-    }
-    if(covered){
-      if(e.key==='Tab'){
-        e.preventDefault();
-        $('#restore').focus({preventScroll:true});
+  if(!mobile){
+    addEventListener('keydown',e=>{
+      if(e.isTrusted&&e.altKey&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&e.code==='KeyH'){
+        e.preventDefault();e.stopImmediatePropagation();
+        if(!e.repeat)cover(!covered);
+        return;
       }
-      if(!e.ctrlKey&&!e.metaKey&&!e.altKey){
+      if(covered){
+        // Keep focus and typing off the page behind the status screen.
         e.stopImmediatePropagation();
-        if(root.activeElement!==$('#restore'))e.preventDefault();
+        if(!e.ctrlKey&&!e.metaKey&&!e.altKey&&(e.key.length===1||
+           ['Tab','Enter','Backspace','Delete','ArrowDown','ArrowUp','PageDown','PageUp'].includes(e.key)))e.preventDefault();
+        return;
       }
-      return;
-    }
-    if(e.key==='Escape'&&!panel.hidden)openPanel(false);
-  },true);
-  addEventListener('focusin',e=>{
-    if(covered&&e.target!==host)e.target.blur?.();
-  },true);
-  cover(true);
+      if(e.key==='Escape'&&!panel.hidden)openPanel(false);
+    },true);
+    addEventListener('focusin',e=>{
+      if(covered&&e.target!==host)e.target.blur?.();
+    },true);
+    cover(true);
+  }else{
+    $('#veil').remove();
+    addEventListener('keydown',e=>{
+      if(e.key==='Escape'&&!panel.hidden)openPanel(false);
+    });
+  }
   addEventListener('pagehide',relinquish);
   document.addEventListener('click',e=>{
     if (!leader || !e.isTrusted || !e.target.closest?.('.chat-bottom-bar')) return;
