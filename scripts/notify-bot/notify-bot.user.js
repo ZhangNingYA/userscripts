@@ -1,18 +1,19 @@
 // ==UserScript==
-// @name         叔叔不约 · 自动跳过男生
-// @name:en      Shushubuyue Chat Assistant
+// @name         通知bot
+// @name:en      通知bot
 // @namespace    https://scripts.fulafu.com/
-// @version      2.3.0
-// @lastUpdated  2026-12-27 11:01
-// @description  跳过男生并重新匹配，新匹配到女生时自动发送一次「你好呀」。支持超时重试、零等待跳过、可选匹配推送、精简界面、快捷回复与本地统计。可选手机文字转发，默认关闭。
-// @description:en Skip male matches, rematch and greet new female matches once with “你好呀”. Includes automatic retries, optional match notifications, four speeds including zero delay, a compact chat layout, saved replies and local statistics. Optional paired phone relay.
+// @version      2.4.0
+// @lastUpdated  2026-12-27 11:30
+// @description  自动匹配、快捷回复和可选的手机文字转发。配对后支持实时收发和断开当前对话。
+// @description:en Automatic matching, saved replies and optional real-time text relay. A paired phone can reply or end the current conversation.
 // @author       ZhangNingYA
-// @homepageURL  https://scripts.fulafu.com/scripts/shushubuyue-skip/
-// @updateURL    https://scripts.fulafu.com/scripts/shushubuyue-skip/shushubuyue-skip.user.js
-// @downloadURL  https://scripts.fulafu.com/scripts/shushubuyue-skip/shushubuyue-skip.user.js
+// @homepageURL  https://scripts.fulafu.com/scripts/notify-bot/
+// @updateURL    https://scripts.fulafu.com/scripts/notify-bot/notify-bot.user.js
+// @downloadURL  https://scripts.fulafu.com/scripts/notify-bot/notify-bot.user.js
 // @match        https://*.shushubuyue.com/*
 // @match        https://*.shushubuyue.net/*
 // @run-at       document-idle
+// @sandbox      DOM
 // @noframes
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -22,8 +23,8 @@
 
 (() => {
   'use strict';
-  const SCRIPT_VERSION = '2.3.0';
-  const SCRIPT_RELEASED_AT = '2026-12-27 11:01:00 UTC+8';
+  const SCRIPT_VERSION = '2.4.0';
+  const SCRIPT_RELEASED_AT = '2026-12-27 11:30:00 UTC+8';
   const key = 'ssby-assistant-v1';
   const read = (name, fallback) => {
     try { return JSON.parse(localStorage.getItem(name)) ?? fallback; } catch { return fallback; }
@@ -102,7 +103,7 @@
     </style>
     <button id="pill" title="点击打开，拖动调整位置"></button>
     <section id="panel" hidden>
-      <header><b>聊天助手 ${SCRIPT_VERSION}</b><button id="close">收起</button></header>
+      <header><b>通知bot ${SCRIPT_VERSION}</b><button id="close">收起</button></header>
       <div id="status"></div><small id="last" hidden></small>
       <div class="row"><button id="pause"></button><button id="hide">隐藏 · Alt+H</button></div>
       <div id="stats"></div>
@@ -176,7 +177,7 @@
   }
   function show(text) {
     if (status !== text) { status = text; $('#status').textContent = text; }
-    const label = masked ? '' : paused ? '已暂停' : text.startsWith('请完成') ? '待验证' : !leader ? '待机' : '助手 · '+total;
+    const label = masked ? '' : paused ? '已暂停' : text.startsWith('请完成') ? '待验证' : !leader ? '待机' : '通知bot · '+total;
     if (pill.textContent !== label) pill.textContent = label;
     $('#pause').textContent = paused ? '恢复匹配' : '暂停匹配';
   }
@@ -475,6 +476,7 @@
     getComputedStyle(el).pointerEvents!=='none';
   function tick() {
     const active=route();
+    if(!blocked&&document.title!=='通知bot')document.title='通知bot';
     host.hidden=!active && !masked;
     document.documentElement.classList.toggle('ssby-clean',active && !!options.clean);
     if (active && options.clean) {
@@ -639,12 +641,13 @@
       observed=new WeakMap(); ledger=new Set(); pending=[]; sentEcho=null;
     };
     function configure(code) {
+      if(token)stopSocket();
       const pair=parsePairing(code);
       origin=pair ? 'https://'+pair[1]+'.fulafu.com' : '';
       token=pair ? pair[2] : '';
       resetRoom();
       $('#relay').textContent=token?'关闭聊天转发':'配对手机聊天';
-      hint(token?'等待当前聊天页面':'默认关闭。开启后，文字消息将同步到你的私人服务器。');
+      hint(token?'等待当前聊天页面':'默认关闭。配对后可同步文字、回复和断开当前对话。');
     }
     if(typeof GM_xmlhttpRequest!=='function'){hint('无油猴网络权限，匹配继续运行');return;}
     try { configure(GM_getValue(cfg,'')); } catch { configure(''); }
@@ -656,12 +659,12 @@
         }
         return;
       }
-      const k=prompt('仅在自己的设备上启用。会将网页收发的文字同步到私人服务器，并允许已配对的手机回复文字。请遵守网站规则，尊重对方隐私。粘贴本机配对码（服务子域名:密码）：');
+      const k=prompt('仅在自己的设备上启用。会将网页收发的文字同步到私人服务器，并允许已配对的手机回复文字或断开当前对话。请遵守网站规则，尊重对方隐私。粘贴本机配对码（服务子域名:密码）：');
       if(k===null)return;
       if(!parsePairing(k)){hint('配对码格式有误，请重新复制');return;}
       GM_setValue(cfg,k.trim());configure(k.trim());
     };
-    const api=(path,data)=>new Promise((resolve,reject)=>{
+    const http=(path,data)=>new Promise((resolve,reject)=>{
       GM_xmlhttpRequest({method:'POST',url:origin+'/chat/'+path,
         anonymous:true,redirect:'error',timeout:8500,
         headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},
@@ -674,10 +677,101 @@
           }catch(err){reject(err);}
         }});
     });
+    let socket=null, readySocket=false, retryAt=0, lastFrame=0, backoff=1500;
+    let ending=false, queued=false;
+    const requests=new Map();
+    function stopSocket(){
+      const old=socket;
+      socket=null;readySocket=false;
+      if(old)old.close();
+      for(const entry of requests.values())entry.reject(new Error('disconnected'));
+      requests.clear();
+    }
+    function wake(){
+      due=0;
+      if(busy){queued=true;return;}
+      queueMicrotask(()=>pump().catch(()=>{due=now()+2000;}));
+    }
+    function startSocket(){
+      if(socket&&now()-lastFrame>24000)stopSocket();
+      if(socket||now()<retryAt||!token||!state||retired||!navigator.onLine)return;
+      retryAt=now()+backoff;
+      let s;
+      try{s=new WebSocket(origin.replace('https:','wss:')+'/chat/ws');}catch{retryAt=now()+30000;return;}
+      socket=s;lastFrame=now();
+      const fail=()=>{
+        if(socket!==s)return;
+        stopSocket();
+        retryAt=now()+backoff;backoff=Math.min(30000,backoff*2);
+        wake();
+      };
+      const timer=setTimeout(()=>{if(socket===s&&!readySocket)fail();},7000);
+      s.onopen=()=>{if(socket===s)s.send(JSON.stringify({role:'browser',key:token}));};
+      s.onclose=s.onerror=fail;
+      s.onmessage=event=>{
+        if(socket!==s)return;
+        lastFrame=now();
+        let msg;
+        try{msg=JSON.parse(event.data);}catch{return fail();}
+        if(msg.ready){clearTimeout(timer);readySocket=true;backoff=1500;wake();return;}
+        if(msg.pulse){s.send('{"op":"pong"}');return;}
+        if(msg.command){deliver(msg.command,now()).catch(()=>wake());return;}
+        const entry=requests.get(msg.rid);
+        if(!entry)return;
+        requests.delete(msg.rid);
+        if(msg.code===200)entry.resolve(msg.result);
+        else entry.reject(new Error(msg.result?.error||String(msg.code)));
+      };
+    }
+    function api(op,data){
+      if(!readySocket||socket?.readyState!==1)return http(op,data);
+      return new Promise((resolve,reject)=>{
+        const rid=id();
+        const timer=setTimeout(()=>{
+          if(requests.delete(rid)){reject(new Error('timeout'));stopSocket();}
+        },7500);
+        requests.set(rid,{resolve:r=>{clearTimeout(timer);resolve(r);},reject:e=>{clearTimeout(timer);reject(e);}});
+        socket.send(JSON.stringify({op,data,rid}));
+      });
+    }
+    async function disconnect(cmd,deadline){
+      if(state!=='paired'||sending||ending||!valid(cmd,deadline)||!enabled(leave)||dialog())return 'failed';
+      const button=leave,area=activeBar;
+      ending=true;
+      try{
+        button.click();
+        for(let i=0;i<35;i++){
+          await sleep(40);
+          if(room!==cmd.room||leave!==button||!button.isConnected||area!==bar()||
+              one('.leave-btn',area)!==button||!leader||paused||masked||captcha()||!route()||
+              gender()!=='f'||now()>=deadline||!navigator.onLine)return 'failed';
+          const modal=dialog();
+          if(!modal)continue;
+          if(!modal.innerText.includes('确定要结束当前聊天吗'))return 'failed';
+          const ok=modal.querySelector('.uni-modal__btn_primary')||action(modal,'确认离开');
+          if(enabled(ok)&&ok.textContent.trim()==='确认离开'){
+            ok.click();
+            return 'clicked';
+          }
+        }
+        return 'failed';
+      }finally{ending=false;wake();}
+    }
+    async function deliver(cmd,start){
+      const deadline=start+Math.min(18,cmd.remaining)*1000;
+      const original=token;
+      let status='failed';
+      try{
+        if(cmd.room===room)status=await (cmd.kind==='disconnect'?disconnect(cmd,deadline):reply(cmd,deadline));
+      }finally{
+        if(token&&original===token)await api('ack',{room:cmd.room,id:cmd.id,owner,status});
+        wake();
+      }
+    }
     const dialog=()=>[...document.querySelectorAll('uni-modal,.uni-modal,[role="dialog"],.uni-popup__wrapper')].find(onscreen);
     function inspect() {
       if(!token||!route()||retired||!navigator.onLine||(!paused&&!leader))return '';
-      if(masked||captcha()||(!options.background&&document.hidden)||dialog())return 'blocked';
+      if(masked||captcha()||(!options.background&&document.hidden)||(!ending&&dialog()))return 'blocked';
       if(paused)return 'paused';
       const area=bar();
       if(!area)return 'blocked';
@@ -744,47 +838,43 @@
       }finally{sending=false;}
     }
     async function pump(){
-      if(!token||busy||!route())return;
+      if(!token||busy)return;
+      if(!route()){if(socket)stopSocket();return;}
       refreshState();
-      if(!state||now()<due)return;
-      busy=true;
+      if(!state){if(socket)stopSocket();return;}
+      startSocket();
+      if(now()<due||ending||sending)return;
+      busy=true;queued=false;
       const gen=epoch;
       try{
         if(state==='paired')collect();
         const batch=pending.slice(0,12);
-        const start=now(),res=await api('sync',{owner,room,state,events:batch});
+        const start=now(),res=await api('sync',{owner,room,state,canEnd:true,events:batch});
         if(gen!==epoch)return;
         pending.splice(0,batch.length);
-        hint('已连接手机服务 · '+(state==='paired'?'聊天中':state==='paused'?'已暂停':state==='blocked'?'等待网页恢复':'等待匹配'));
-        due=now()+(pending.length?0:state==='paired'?900:2600);
-        const cmd=res.command;
-        if(cmd){
-          const deadline=start+Math.min(18,cmd.remaining)*1000;
-          let status='failed';
-          try{
-            status=await reply(cmd,deadline);
-          }catch{}
-          if(token&&gen===epoch)await api('ack',{room:cmd.room,id:cmd.id,owner,status});
-          due=0;
-        }
+        hint((readySocket?'实时连接':'HTTP 转发')+' · '+(state==='paired'?'聊天中':state==='paused'?'已暂停':state==='blocked'?'等待网页恢复':'等待匹配'));
+        due=now()+(pending.length?0:readySocket?6000:state==='paired'?900:2600);
+        if(res.command)await deliver(res.command,start);
       }catch(err){
         if(err.message==='rotate')resetRoom();
         else hint(err.message==='another_browser'?'另一网页正在转发':err.message==='401'?'配对码错误':'手机服务连接中断，等待重试');
         due=now()+3500;
-      }finally{busy=false;}
+      }finally{busy=false;if(queued){queued=false;wake();}}
     }
     new MutationObserver(changes=>{
       if(!token||!route())return;
       if(leave&&changes.some(c=>[...c.removedNodes].some(n=>n===leave||n.contains?.(leave)))){
         resetRoom();
       }
+      const before=room;
       refreshState();
-      if(state==='paired'&&changes.some(c=>c.target.parentElement?.closest('.messages-container')||c.target.closest?.('.messages-container')))due=0;
+      if(room!==before)wake();
+      if(state==='paired'&&changes.some(c=>c.target.parentElement?.closest('.messages-container')||c.target.closest?.('.messages-container')))wake();
     }).observe(document.body,{subtree:true,childList:true,characterData:true});
-    addEventListener('pagehide',()=>{retired=true;resetRoom();});
+    addEventListener('pagehide',()=>{retired=true;stopSocket();resetRoom();});
     addEventListener('pageshow',()=>{retired=false;});
     addEventListener('hashchange',resetRoom);
-    addEventListener('offline',resetRoom);
+    addEventListener('offline',()=>{stopSocket();resetRoom();});
     setInterval(()=>pump().catch(()=>{due=now()+3000;hint('转发暂不可用，匹配继续运行');}),280);
   }
   tick();

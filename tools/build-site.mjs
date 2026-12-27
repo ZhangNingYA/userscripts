@@ -132,7 +132,7 @@ function detailPage(script, index) {
   const versionQuery = `?v=${encodeURIComponent(script.version)}`;
   const siteRows = script.targets.length
     ? script.targets.map((target, targetIndex) => `<li><span class="site-index">${String(targetIndex + 1).padStart(2, '0')}</span><a class="site-link" href="${escapeHtml(target.url)}" target="_blank" rel="noopener noreferrer"><strong>${escapeHtml(target.label)}</strong><small>${escapeHtml(target.display)}</small></a></li>`).join('')
-    : '<li>No supported sites declared</li>';
+    : '<li>See the installation permissions for supported sites.</li>';
   const primaryTarget = script.targets[0];
   const primarySiteLink = primaryTarget
     ? `<a class="site-button" href="${escapeHtml(primaryTarget.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(primaryTarget.display)}</a>`
@@ -162,7 +162,7 @@ function detailPage(script, index) {
         </div>
       </header>
       <div class="detail-grid">
-        <section class="runs-on"><div class="section-heading"><h2>Sites</h2><p>${String(script.targets.length).padStart(2, '0')} supported</p></div><ul class="site-list">${siteRows}</ul></section>
+        ${script.targets.length ? `<section class="runs-on"><div class="section-heading"><h2>Sites</h2><p>${String(script.targets.length).padStart(2, '0')} supported</p></div><ul class="site-list">${siteRows}</ul></section>` : ''}
         <section><h2>Files</h2><dl class="file-list"><div><dt>Userscript</dt><dd><a href="./${encodeURIComponent(script.filename)}${versionQuery}">${escapeHtml(script.filename)}</a></dd></div><div><dt>Text</dt><dd><a href="./${encodeURIComponent(script.textFilename)}${versionQuery}" download="${escapeHtml(script.textFilename)}">${escapeHtml(script.textFilename)}</a></dd></div></dl></section>
         <section><h2>Release</h2><dl class="file-list"><div><dt>Version</dt><dd>v${escapeHtml(script.version)}</dd></div><div><dt>Date</dt><dd><time class="release-date">${escapeHtml(script.updatedAtDisplay)}</time></dd></div></dl></section>
       </div>
@@ -200,12 +200,22 @@ for (const folder of folders) {
   const publishedSource = preparePublishedSource(source, metadata, updatedAt);
   const publishedMetadata = parseMetadata(publishedSource);
   const script = { slug: folder.name, filename, textFilename, ...publishedMetadata, updatedAt, updatedAtDisplay: updatedAt };
+  // Do not advertise the relay's target sites in the public catalog.
+  if (script.slug === 'notify-bot') script.matches = [];
   script.targets = targetsFromMatches(script.matches);
   const targetFolder = path.join(outputRoot, 'scripts', folder.name);
   await mkdir(targetFolder, { recursive: true });
   await writeFile(path.join(targetFolder, filename), publishedSource);
   await writeFile(path.join(targetFolder, textFilename), publishedSource);
   await writeFile(path.join(targetFolder, 'index.html'), detailPage(script, catalog.length));
+  if (script.slug === 'notify-bot') {
+    // Keep installed copies on the upgrade path after the rename.
+    const previous = 'shushubuyue-skip';
+    const legacy = path.join(outputRoot, 'scripts', previous);
+    await mkdir(legacy, { recursive: true });
+    await writeFile(path.join(legacy, previous + '.user.js'), publishedSource);
+    await writeFile(path.join(legacy, 'index.html'), '<meta http-equiv="refresh" content="0;url=../notify-bot/">');
+  }
   catalog.push(script);
 }
 
