@@ -2,10 +2,10 @@
 // @name         通知bot
 // @name:en      通知bot
 // @namespace    https://scripts.fulafu.com/
-// @version      2.8.1
-// @lastUpdated  2026-12-27 16:16
-// @description  电脑默认显示通知bot状态页，手机保留网页。自动匹配、可选手机转发和 3 至 6 行快捷回复。隐藏匹配成功提示及自动跳过弹窗，支持同步问候语。配对后同步匹配资料，自动展开带提示的对方文字，支持回复、暂停匹配、继续匹配和离开对话。新发文字明确提示点击重试时，在同一对话中自动重试一次，可能重复送达。
-// @description:en A desktop status screen and a robot tab icon. Mobile browsers keep the original page. Automatic matching, saved replies with adjustable rows and optional real-time text relay. Pair a phone to receive match details and automatically revealed text, reply, pause or resume matching and leave the current conversation. Retries a new text once in the same conversation only if the site offers retry. Duplicates are possible.
+// @version      2.9.0
+// @lastUpdated  2026-12-27 17:02
+// @description  电脑默认显示通知bot状态页，手机保留网页。自动匹配、可选手机转发和 3 至 6 行快捷回复。隐藏匹配成功提示及自动跳过弹窗，支持同步问候语。配对后同步匹配资料和网页上的送达、已读回执，自动展开带提示的对方文字，支持回复、暂停匹配、继续匹配和离开对话。新发文字明确提示点击重试时，在同一对话中自动重试一次，可能重复送达。
+// @description:en A desktop status screen and a robot tab icon. Mobile browsers keep the original page. Automatic matching, saved replies with adjustable rows and optional real-time text relay. Pair a phone to receive match details, delivery and read receipts, and automatically revealed text, reply, pause or resume matching and leave the current conversation. Retries a new text once in the same conversation only if the site offers retry. Duplicates are possible.
 // @author       ZhangNingYA
 // @homepageURL  https://scripts.fulafu.com/scripts/notify-bot/
 // @updateURL    https://scripts.fulafu.com/scripts/notify-bot/notify-bot.user.js
@@ -50,8 +50,8 @@
     },{once:true});
     return;
   }
-  const SCRIPT_VERSION = '2.8.1';
-  const SCRIPT_RELEASED_AT = '2026-12-27 16:16:00 UTC+8';
+  const SCRIPT_VERSION = '2.9.0';
+  const SCRIPT_RELEASED_AT = '2026-12-27 17:02:00 UTC+8';
   // Draw once locally. The site may replace its head links as routes change.
   let robotIcon='';
   function installRobotIcon() {
@@ -1079,13 +1079,14 @@
     const owner = id();
     let token = '', state = '', room = id(), leave = null, activeBar = null;
     let busy = false, due = 0, epoch = 0, sentEcho = null, retired = false;
-    let observed = new WeakMap(), ledger = new Set(), pending = [];
+    let observed = new WeakMap(), ledger = new Map(), pending = [];
+    const receiptQueue=new Map();
     const hint = text => { if ($('#relay-info').textContent!==text) $('#relay-info').textContent=text; };
     const sleep = n => new Promise(r=>setTimeout(r,n));
     const now = () => Date.now();
     const resetRoom = () => {
       room=id(); epoch++; leave=activeBar=null; state=''; due=0;
-      observed=new WeakMap(); ledger=new Set(); pending=[]; sentEcho=null;
+      observed=new WeakMap(); ledger=new Map(); pending=[]; sentEcho=null; receiptQueue.clear();
     };
     function configure(code) {
       if(token)stopSocket();
@@ -1308,6 +1309,22 @@
       return '';
     }
     function own(n){return n.matches('.self-message-bubble');}
+    // Acknowledging a send releases the command queue. Later website receipts
+    // are independent updates to that same message, never new chat messages.
+    const receiptStates=['','sent','delivered','read'];
+    function observeReceipt(n,entry){
+      if(entry.rank===3)return;
+      const row=n.closest('.message-container');
+      if(!row||one('.self-message-bubble',row)!==n)return;
+      const status=one('.message-status',row);
+      if(!status||status.closest('.message-container')!==row||n.contains(status))return;
+      const label=plain(status.querySelector('uni-text')||status);
+      const rank=label==='已读'?3:label==='已送达'?2:label==='已发送'?1:0;
+      if(rank>entry.rank){
+        entry.rank=rank;
+        receiptQueue.set(entry.id,receiptStates[rank]);
+      }
+    }
     function collect(){
       const counts=new Map();
       for(const n of nodes()){
@@ -1316,13 +1333,24 @@
         if(!text)continue;
         const direction=own(n)?'web':'in',signature=direction+'|'+text;
         const occ=(counts.get(signature)||0)+1;counts.set(signature,occ);
-        const key=n.dataset.messageId||n.closest('[data-message-id]')?.dataset.messageId||signature+'|'+occ;
-        if(observed.get(n)===signature||ledger.has(key))continue;
-        observed.set(n,signature);ledger.add(key);
-        if(direction==='web'&&sentEcho&&sentEcho.until>now()&&text===sentEcho.body){
-          sentEcho=null;continue;
+        const stable=n.closest('[data-message-id]')?.dataset.messageId;
+        const key=stable?'id:'+direction+':'+stable:signature+'|'+occ;
+        let entry=observed.get(n);
+        if(!entry||entry.signature!==signature||entry.stable!==stable){
+          entry=ledger.get(key);
+          // A remounted, ambiguous duplicate must not take another bubble's receipt.
+          if(entry&&(!stable||entry.signature!==signature))continue;
+          if(!entry){
+            const echo=direction==='web'&&sentEcho&&sentEcho.until>now()&&text===sentEcho.body&&
+              !sentEcho.before.has(n);
+            entry={id:echo?sentEcho.id:id(),signature,stable,rank:0};
+            ledger.set(key,entry);
+            if(echo)sentEcho=null;
+            else pending.push({id:entry.id,direction,kind:'text',body:text});
+          }
+          observed.set(n,entry);
         }
-        pending.push({id:id(),direction,kind:'text',body:text});
+        if(direction==='web')observeReceipt(n,entry);
       }
     }
     // Resolve in the same event loop turn when the site is ready. Background
@@ -1355,7 +1383,7 @@
           return 'failed';
         }
         const receipt=trackSend(area,cmd.body,()=>!ending&&!dialog()&&valid(cmd,deadline),deadline);
-        sentEcho={body:cmd.body.trim(),until:now()+11000};
+        sentEcho={id:cmd.id,body:cmd.body.trim(),before:new WeakSet(nodes()),until:now()+11000};
         sendButton.click();
         // Release the composer while waiting for the website's receipt. Incoming
         // messages must keep flowing even when an outgoing message times out.
@@ -1382,17 +1410,25 @@
       try{
         if(state==='paired')collect();
         const batch=pending.slice(0,12);
+        // Include a web receipt only after (or together with) its first event.
+        const later=new Set(pending.slice(batch.length).map(e=>e.id));
+        const receipts=[];
+        for(const [id,state] of receiptQueue){
+          if(!later.has(id))receipts.push({id,state});
+          if(receipts.length===80)break;
+        }
         if(pendingMatch&&(!pendingMatch.button.isConnected||state==='ended'||state==='waiting'))pendingMatch=null;
         const notice=state==='paired'&&pendingMatch?.button===leave?pendingMatch.notice:undefined;
-        const start=now(),res=await api('sync',{owner,room,state,canEnd:true,matchingPaused:paused,events:batch,match:notice,
+        const start=now(),res=await api('sync',{owner,room,state,canEnd:true,matchingPaused:paused,events:batch,receipts,match:notice,
           greetingRevision,greetingEdit:greetingEdit||(greetingRevision===0?greetingValue():undefined)});
         if(token&&res.greeting)receiveGreeting(res.greeting);
         if(token&&res.matching)applyMode(res.matching,start);
         if(gen!==epoch)return;
         if(notice&&pendingMatch?.notice===notice)pendingMatch=null;
         pending.splice(0,batch.length);
+        for(const r of receipts)if(receiptQueue.get(r.id)===r.state)receiptQueue.delete(r.id);
         hint((readySocket?'实时连接':'HTTP 转发')+' · '+(state==='paired'?(paused?'聊天中 · 匹配已暂停':'聊天中'):state==='paused'?'已暂停':state==='blocked'?'等待网页恢复':'等待匹配'));
-        due=now()+(pending.length?0:readySocket?6000:state==='paired'?900:2600);
+        due=now()+(pending.length||receiptQueue.size?0:readySocket?6000:state==='paired'?900:2600);
         // The server keeps the command claimed until ack. Do not hold the
         // HTTP sync loop open for the full website retry window.
         if(res.command)deliver(res.command,start).catch(wake);
