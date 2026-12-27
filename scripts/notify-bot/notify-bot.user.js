@@ -2,10 +2,10 @@
 // @name         通知bot
 // @name:en      通知bot
 // @namespace    https://scripts.fulafu.com/
-// @version      2.7.3
-// @lastUpdated  2026-12-27 14:16
-// @description  电脑默认显示通知bot状态页，手机保留网页。自动匹配、快捷回复和可选手机转发。配对后同步匹配资料，自动展开带提示的对方文字，支持回复、暂停匹配、继续匹配和离开对话。
-// @description:en A desktop status screen and a robot tab icon. Mobile browsers keep the original page. Automatic matching, saved replies and optional real-time text relay. Pair a phone to receive match details and automatically revealed text, reply, pause or resume matching and leave the current conversation.
+// @version      2.7.4
+// @lastUpdated  2026-12-27 15:06
+// @description  电脑默认显示通知bot状态页，手机保留网页。自动匹配、快捷回复和可选手机转发。配对后同步匹配资料，自动展开带提示的对方文字，支持回复、暂停匹配、继续匹配和离开对话。新发文字明确提示点击重试时，在同一对话中自动重试一次，可能重复送达。
+// @description:en A desktop status screen and a robot tab icon. Mobile browsers keep the original page. Automatic matching, saved replies and optional real-time text relay. Pair a phone to receive match details and automatically revealed text, reply, pause or resume matching and leave the current conversation. Retries a new text once in the same conversation only if the site offers retry. Duplicates are possible.
 // @author       ZhangNingYA
 // @homepageURL  https://scripts.fulafu.com/scripts/notify-bot/
 // @updateURL    https://scripts.fulafu.com/scripts/notify-bot/notify-bot.user.js
@@ -50,8 +50,8 @@
     },{once:true});
     return;
   }
-  const SCRIPT_VERSION = '2.7.3';
-  const SCRIPT_RELEASED_AT = '2026-12-27 14:16:00 UTC+8';
+  const SCRIPT_VERSION = '2.7.4';
+  const SCRIPT_RELEASED_AT = '2026-12-27 15:06:00 UTC+8';
   // Draw once locally. The site may replace its head links as routes change.
   let robotIcon='';
   function installRobotIcon() {
@@ -658,6 +658,87 @@
     if (own) show('你已发送消息或正在输入，已停止自动离开');
     return !!own;
   }
+  // Observe only newly submitted text. Never scan the history for old failures.
+  const retryClicks=new WeakSet();
+  function trackSend(area,raw,stillCurrent=()=>true,deadline=Date.now()+9500){
+    const text=raw.trim(),button=area&&one('.leave-btn',area);
+    const list=one('.messages-container');
+    if(!text||!button||!list||!leader||phase!=='paired')return 'clicked';
+    const profile=JSON.stringify(matchFields());
+    const same=()=>leader&&route()&&navigator.onLine&&phase==='paired'&&area===bar()&&
+      button.isConnected&&one('.leave-btn',area)===button&&list.isConnected&&
+      JSON.stringify(matchFields())===profile&&stillCurrent();
+    const matches=()=>[...list.querySelectorAll('.message-container .self-message-bubble')]
+      .filter(n=>visible(n)&&!n.querySelector('img,video,audio,.chat-sticker-message')&&n.innerText.trim()===text);
+    const before=new Set(matches());
+    const until=Math.min(deadline,Date.now()+9500);
+    return new Promise(resolve=>{
+      let timer,done=false,retried=false,original=null,failedRow=null;
+      const observer=new MutationObserver(changes=>{
+        if(changes.some(c=>[...c.removedNodes].some(n=>n===button||n===list||n.contains?.(button)||n.contains?.(list))))
+          return finish('clicked');
+        if(changes.some(c=>list.contains(c.target)))check();
+      });
+      function finish(result){
+        if(done)return;
+        done=true;observer.disconnect();clearTimeout(timer);
+        removeEventListener('pagehide',cancel);removeEventListener('hashchange',cancel);
+        resolve(result);
+      }
+      function cancel(){finish('clicked');}
+      function check(){
+        if(done)return;
+        if(Date.now()>=until||!button.isConnected||!list.isConnected)return cancel();
+        const hits=matches(),bubble=hits[hits.length-1];
+        if(hits.length!==before.size+1||before.has(bubble))return;
+        const row=bubble.closest('.message-container');
+        if(!row||one('.self-message-bubble',row)!==bubble)return;
+        const status=one('.message-status',row);
+        if(!status||status.closest('.message-container')!==row)return;
+        const caption=status.querySelector('uni-text')||status;
+        const label=caption.innerText.trim();
+        if(!original)original=bubble;
+        if(/^(已发送|已送达|已读)$/.test(label))return finish(same()?'shown':'clicked');
+        if(/^(请重试|发送失败)$/.test(label))return finish('failed');
+        if(label==='发送中'){failedRow=null;return;}
+        if(label!=='点击重试')return;
+        const retry=one('.cursor-pointer',status);
+        if(retried){
+          if(retry&&retry===failedRow)return; // the original control may not have unmounted yet
+          return finish('failed');
+        }
+        if(!retry||!enabled(retry)||!retry.contains(caption)||retry.querySelector('a,input,iframe')||
+           original!==bubble||retryClicks.has(row)||Date.now()+3500>=until||
+           !same()||captcha()||!selected(gender())||area.querySelector('.rematch-btn,.partner-left-controls')||
+           [...document.querySelectorAll('uni-modal,.uni-modal,[role="dialog"],.uni-popup__wrapper')].some(onscreen))
+          return finish('failed');
+        // Invoke only this row's native retry action, never paste a second copy.
+        retried=true;failedRow=retry;retryClicks.add(row);
+        recovery('网页提示发送失败，已重试一次');
+        retry.click();
+        clearTimeout(timer);
+        timer=setTimeout(()=>finish(failedRow&&retry.isConnected?'failed':'clicked'),Math.min(4700,until-Date.now()));
+      }
+      timer=setTimeout(cancel,Math.min(5000,until-Date.now()));
+      addEventListener('pagehide',cancel);addEventListener('hashchange',cancel);
+      observer.observe(document.body,{subtree:true,childList:true,characterData:true});
+    });
+  }
+  document.addEventListener('click',e=>{
+    const retry=e.target.closest?.('.message-status .cursor-pointer');
+    if(retry){
+      const row=retry.closest('.message-container');
+      if(row)retryClicks.add(row);
+      return;
+    }
+    const area=e.isTrusted&&e.target.closest?.('.chat-bottom-bar');
+    if(area&&e.target.closest('.send-btn'))trackSend(area,area.querySelector('textarea')?.value||'');
+  },true);
+  document.addEventListener('keydown',e=>{
+    if(!e.isTrusted||e.key!=='Enter'||e.repeat||e.shiftKey||e.isComposing||
+       !e.target.matches?.('.chat-bottom-bar textarea'))return;
+    trackSend(e.target.closest('.chat-bottom-bar'),e.target.value);
+  },true);
   async function send(text,auto) {
     const area=bar();
     const field=area && one('textarea',area);
@@ -678,6 +759,7 @@
         fill('');
         return;
       }
+      trackSend(area,text);
       button.click();
       openPanel(false);
     } finally { sending=false; }
@@ -1132,7 +1214,6 @@
          state!=='paired'||sending||dialog()||!valid(cmd,deadline))return 'failed';
       const area=activeBar,field=one('textarea',area);
       if(!field||field.disabled||field.value||(field.maxLength>0&&cmd.body.length>field.maxLength))return 'failed';
-      const before=new Set(nodes());
       const fill=value=>{field.value=value;field.dispatchEvent(new Event('input',{bubbles:true}));};
       sending=true;
       try{
@@ -1145,11 +1226,12 @@
           if(room===cmd.room&&area===activeBar&&field.isConnected&&field.value===cmd.body)fill('');
           return 'failed';
         }
+        const receipt=trackSend(area,cmd.body,()=>!ending&&!dialog()&&valid(cmd,deadline),deadline);
+        sentEcho={body:cmd.body.trim(),until:now()+11000};
         sendButton.click();
-        sentEcho={body:cmd.body.trim(),until:now()+8000};
-        const echoed=()=>nodes().some(n=>!before.has(n)&&own(n)&&textOf(n)===cmd.body.trim());
-        await waitForChange(document.body,()=>room!==cmd.room||echoed(),Math.min(1800,deadline-now()));
-        return room===cmd.room&&echoed()?'shown':'clicked';
+        // Release the composer while waiting for the website's receipt. Incoming
+        // messages must keep flowing even when an outgoing message times out.
+        return receipt;
       }finally{sending=false;}
     }
     let pendingMatch=null;
@@ -1181,7 +1263,9 @@
         pending.splice(0,batch.length);
         hint((readySocket?'实时连接':'HTTP 转发')+' · '+(state==='paired'?(paused?'聊天中 · 匹配已暂停':'聊天中'):state==='paused'?'已暂停':state==='blocked'?'等待网页恢复':'等待匹配'));
         due=now()+(pending.length?0:readySocket?6000:state==='paired'?900:2600);
-        if(res.command)await deliver(res.command,start);
+        // The server keeps the command claimed until ack. Do not hold the
+        // HTTP sync loop open for the full website retry window.
+        if(res.command)deliver(res.command,start).catch(wake);
       }catch(err){
         if(err.message==='rotate')resetRoom();
         else hint(err.message==='another_browser'?'另一网页正在转发':err.message==='401'?'配对码错误':'手机服务连接中断，等待重试');
