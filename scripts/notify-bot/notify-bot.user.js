@@ -2,10 +2,10 @@
 // @name         通知bot
 // @name:en      通知bot
 // @namespace    https://scripts.fulafu.com/
-// @version      2.5.0
-// @lastUpdated  2026-12-27 13:06
-// @description  自动匹配、快捷回复和可选手机转发。配对后推送匹配资料，支持实时文字和断开对话。
-// @description:en Automatic matching, saved replies and optional real-time text relay. A paired phone can receive match profile alerts, reply or end the current conversation.
+// @version      2.6.0
+// @lastUpdated  2026-12-27 13:28
+// @description  自动匹配、快捷回复和可选手机转发。配对后同步匹配资料，自动展开带提示的对方文字，支持实时回复和断开对话。
+// @description:en Automatic matching, saved replies and optional real-time text relay. Pair a phone to receive match details and automatically revealed text, reply or end the conversation.
 // @author       ZhangNingYA
 // @homepageURL  https://scripts.fulafu.com/scripts/notify-bot/
 // @updateURL    https://scripts.fulafu.com/scripts/notify-bot/notify-bot.user.js
@@ -23,8 +23,8 @@
 
 (() => {
   'use strict';
-  const SCRIPT_VERSION = '2.5.0';
-  const SCRIPT_RELEASED_AT = '2026-12-27 13:06:00 UTC+8';
+  const SCRIPT_VERSION = '2.6.0';
+  const SCRIPT_RELEASED_AT = '2026-12-27 13:28:00 UTC+8';
   const key = 'ssby-assistant-v1';
   const read = (name, fallback) => {
     try { return JSON.parse(localStorage.getItem(name)) ?? fallback; } catch { return fallback; }
@@ -124,7 +124,7 @@
       <details open><summary>快捷回复 · 点击立即发送</summary><div id="replies"></div></details>
       <details><summary>手机文字转发</summary>
         <button id="relay">配对手机聊天</button>
-        <small>配对后，匹配成功会单独提醒，包含网页显示的性别、年龄段、地区和标签。额外通知不包含这些资料。</small>
+        <small>配对后同步对方资料。网页标记为可能引起不适的文字会自动展开，原文可能出现在手机通知中。</small>
         <small id="relay-info" role="status"></small>
       </details>
       <details><summary>额外匹配通知</summary>
@@ -749,7 +749,7 @@
         }
         return;
       }
-      const k=prompt('仅在自己的设备上启用。会将网页显示的匹配资料和收发的文字同步到私人服务器，并允许已配对的手机回复文字或断开当前对话。请遵守网站规则，尊重对方隐私。粘贴本机配对码（服务子域名:密码）：');
+      const k=prompt('仅在自己的设备上启用。将自动展开带不适提示的对方文字，并把匹配资料和收发的文字同步到私人服务器，并允许已配对的手机回复文字或断开当前对话。请遵守网站规则，尊重对方隐私。粘贴本机配对码（服务子域名:密码）：');
       if(k===null)return;
       if(!parsePairing(k)){hint('配对码格式有误，请重新复制');return;}
       GM_setValue(cfg,k.trim());configure(k.trim());
@@ -884,7 +884,32 @@
       inspect()===state && (state!=='paired'||(leader&&bar()===activeBar&&one('.leave-btn',activeBar)===leave));
     const nodes=()=>[...document.querySelectorAll('.messages-container :is(.partner-message-bubble,.self-message-bubble)')]
       .filter(n=>visible(n)&&!n.closest('.chat-sticker-message')&&!n.querySelector('img,video,audio,.chat-sticker-message'));
-    const textOf=n=>(n.innerText||n.textContent||'').trim();
+    const opened=new WeakSet();
+    const plain=n=>(n?.innerText??n?.textContent??'').trim();
+    function textOf(n){
+      const folded=n.querySelector('.folded-message');
+      if(!folded)return n.querySelector('.folded-message-placeholder,.folded-message-guidance')?'':plain(n);
+      const title=folded.querySelector('.folded-message-title');
+      const guidance=folded.querySelector('.folded-message-guidance');
+      const content=plain(title);
+      const warning=(content+plain(guidance)).replace(/\s/g,'');
+      const hidden=/已暂时隐藏|已暂时折叠|内容已隐藏|点击查看原文/.test(content.replace(/\s/g,''));
+      if(folded.querySelector('.folded-message-review-guidance')||folded.closest('.failed-message-reading')){
+        return !hidden&&visible(title)?content:'';
+      }
+      // Only the site's specific reveal control. A warning or a failed click is never message text.
+      if(!own(n)&&!opened.has(folded)&&folded.isConnected&&visible(folded)&&enabled(folded)&&
+          folded.matches('.cursor-pointer')&&folded.querySelector('.folded-message-placeholder')&&
+          !folded.querySelector('a,button,input,iframe,img,video,audio,.report-button')&&
+          /内容可能引起不适|已暂时隐藏/.test(warning)&&
+          /暂时隐藏|点击(?:查看|显示|展开)|已隐藏/.test(warning)&&
+          state==='paired'&&token&&leader&&!paused&&!masked&&!ending&&bar()===activeBar&&
+          one('.leave-btn',activeBar)===leave&&!dialog()){
+        opened.add(folded);
+        folded.click();
+      }
+      return '';
+    }
     function own(n){return n.matches('.self-message-bubble');}
     function collect(){
       const counts=new Map();
