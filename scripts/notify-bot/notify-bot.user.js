@@ -2,10 +2,10 @@
 // @name         通知bot
 // @name:en      通知bot
 // @namespace    https://scripts.fulafu.com/
-// @version      2.8.0
-// @lastUpdated  2026-12-27 16:03
-// @description  电脑默认显示通知bot状态页，手机保留网页。自动匹配、快捷回复和可选手机转发。隐藏匹配成功提示及自动跳过弹窗，支持同步问候语。配对后同步匹配资料，自动展开带提示的对方文字，支持回复、暂停匹配、继续匹配和离开对话。新发文字明确提示点击重试时，在同一对话中自动重试一次，可能重复送达。
-// @description:en A desktop status screen and a robot tab icon. Mobile browsers keep the original page. Automatic matching, saved replies and optional real-time text relay. Pair a phone to receive match details and automatically revealed text, reply, pause or resume matching and leave the current conversation. Retries a new text once in the same conversation only if the site offers retry. Duplicates are possible.
+// @version      2.8.1
+// @lastUpdated  2026-12-27 16:16
+// @description  电脑默认显示通知bot状态页，手机保留网页。自动匹配、可选手机转发和 3 至 6 行快捷回复。隐藏匹配成功提示及自动跳过弹窗，支持同步问候语。配对后同步匹配资料，自动展开带提示的对方文字，支持回复、暂停匹配、继续匹配和离开对话。新发文字明确提示点击重试时，在同一对话中自动重试一次，可能重复送达。
+// @description:en A desktop status screen and a robot tab icon. Mobile browsers keep the original page. Automatic matching, saved replies with adjustable rows and optional real-time text relay. Pair a phone to receive match details and automatically revealed text, reply, pause or resume matching and leave the current conversation. Retries a new text once in the same conversation only if the site offers retry. Duplicates are possible.
 // @author       ZhangNingYA
 // @homepageURL  https://scripts.fulafu.com/scripts/notify-bot/
 // @updateURL    https://scripts.fulafu.com/scripts/notify-bot/notify-bot.user.js
@@ -50,8 +50,8 @@
     },{once:true});
     return;
   }
-  const SCRIPT_VERSION = '2.8.0';
-  const SCRIPT_RELEASED_AT = '2026-12-27 16:03:00 UTC+8';
+  const SCRIPT_VERSION = '2.8.1';
+  const SCRIPT_RELEASED_AT = '2026-12-27 16:16:00 UTC+8';
   // Draw once locally. The site may replace its head links as routes change.
   let robotIcon='';
   function installRobotIcon() {
@@ -169,7 +169,17 @@
       #stats{background:var(--soft);padding:12px;border-radius:14px;margin:12px 0;white-space:pre-line}
       details{border-top:1px solid var(--soft);margin-top:10px}
       summary{font-weight:600;line-height:44px;color:var(--accent)}
-      textarea{resize:vertical;width:100%}#replies{display:grid;gap:6px}
+      textarea{resize:vertical;width:100%}
+      #replies{display:grid;gap:6px;grid-template-columns:repeat(4,minmax(0,1fr));grid-auto-rows:44px;
+        overflow-y:auto;overscroll-behavior:contain;max-height:var(--reply-height,244px)}
+      #replies button{padding-inline:5px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+      #replies.full{grid-template-columns:minmax(0,1fr);grid-auto-rows:auto;max-height:min(45dvh,380px)}
+      #replies.full button{padding-inline:12px;white-space:normal;text-align:left;overflow:visible}
+      #reply-tools{gap:5px;margin-bottom:8px}
+      #reply-tools button{padding-inline:1px;white-space:nowrap}
+      #reply-tools button[aria-pressed=true]{background:var(--accent);color:var(--bg)}
+      #reply-tools #full-replies{flex:1.6;color:var(--accent)}
+      @media(max-width:340px){#replies{grid-template-columns:repeat(3,minmax(0,1fr))}}
       #veil{position:fixed;inset:0;background:var(--soft);display:grid;place-items:center;overflow:auto;
         padding:20px;overscroll-behavior:contain;touch-action:pan-y;user-select:none}
       #surface{width:min(360px,100%);background:var(--bg);border-radius:24px;padding:26px;
@@ -198,7 +208,18 @@
         <button>标准</button><button>快速</button><button>极速</button><button>零等待</button>
       </div>
       <small id="timing"></small>
-      <details open><summary>快捷回复 · 点击立即发送</summary><div id="replies"></div></details>
+      <details open><summary>快捷回复 · 点击发送全文</summary>
+        <div class="row" id="reply-tools" role="group" aria-label="快捷回复显示行数">
+          <button data-rows="3">3 行</button><button data-rows="4">4 行</button>
+          <button data-rows="5">5 行</button><button data-rows="6">6 行</button>
+          <button id="full-replies" aria-expanded="false">展开</button>
+        </div>
+        <div id="replies"></div>
+        <details id="reply-editor"><summary>编辑快捷回复</summary>
+          <textarea aria-label="快捷回复，每行一句" rows="8" maxlength="12000" placeholder="每行一句，保存在当前浏览器"></textarea>
+          <button id="save">保存回复</button>
+        </details>
+      </details>
       <details><summary>手机文字转发</summary>
         <button id="relay">配对手机聊天</button>
         <small>配对后同步对方资料，手机可暂停、继续匹配或离开对话。网页标记为可能引起不适的文字会自动展开，原文可能出现在手机通知中。</small>
@@ -220,8 +241,6 @@
         ${Object.entries({clean:'精简聊天界面',reconnect:'对方离开后重新匹配',background:'后台继续匹配',verify:'验证时更改标签页标题'}).map(([k,v])=>'<label>'+v+'<input type="checkbox" data-opt="'+k+'"></label>').join('')}
         <small>请关闭网站自带的自动首句，避免抢发。后台速度受浏览器限制。</small>
         <small>匹配不限次数和时长，可随时手动暂停。</small>
-        <textarea aria-label="快捷回复，每行一句" rows="4" maxlength="1200"></textarea>
-        <button id="save">保存回复 · 每行一句</button>
       </details>
       <details><summary>时段分析</summary><div id="hours"></div>
         <small>最近 30 天，按本地时间每两小时统计。仅保存计数、等待时长、设置和自定义回复，统计不保存聊天记录。手机转发另行授权。</small>
@@ -413,17 +432,37 @@
     greetingEdit=greetingValue();
     greetingHint.textContent=syncGreeting()?'已保存，等待手机同步':'已在此浏览器保存';
   };
+  const replyList=$('#replies'),expandReplies=$('#full-replies');
+  const rowOptions=[...root.querySelectorAll('#reply-tools [data-rows]')];
+  if(![3,4,5,6].includes(options.replyRows))options.replyRows=5;
+  function replyLayout(full){
+    const first=[...replyList.children].find(b=>b.getBoundingClientRect().bottom>replyList.getBoundingClientRect().top);
+    replyList.classList.toggle('full',full);
+    replyList.style.setProperty('--reply-height',(options.replyRows*50-6)+'px');
+    expandReplies.textContent=full?'收起':'展开';
+    expandReplies.setAttribute('aria-expanded',String(full));
+    for(const button of rowOptions)button.setAttribute('aria-pressed',String(!full&&Number(button.dataset.rows)===options.replyRows));
+    if(first)replyList.scrollTop+=first.getBoundingClientRect().top-replyList.getBoundingClientRect().top;
+  }
+  for(const button of rowOptions)button.onclick=()=>{
+    options.replyRows=Number(button.dataset.rows);save(key,options);replyLayout(false);
+  };
+  expandReplies.onclick=()=>replyLayout(!replyList.classList.contains('full'));
+  replyLayout(false);
   $('textarea').value = options.phrases;
   function replies() {
     $('#replies').replaceChildren();
     for (const phrase of options.phrases.split('\n').map(x=>x.trim()).filter(Boolean)) {
       const b = document.createElement('button');
-      b.textContent = phrase;
+      b.textContent = b.title = phrase;
       b.onclick = () => send(phrase,false);
       $('#replies').append(b);
     }
   }
-  $('#save').onclick = () => { options.phrases=$('textarea').value; save(key,options); replies(); };
+  $('#save').onclick = () => {
+    options.phrases=$('textarea').value; save(key,options); replies();
+    $('#reply-editor').open=false;
+  };
   $('#clear').onclick = () => {
     if (confirm('清空本地匹配统计？')) { stats={}; save(key+'-stats',stats); report(); }
   };
