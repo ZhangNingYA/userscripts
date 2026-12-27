@@ -2,10 +2,10 @@
 // @name         通知bot
 // @name:en      通知bot
 // @namespace    https://scripts.fulafu.com/
-// @version      2.6.0
-// @lastUpdated  2026-12-27 13:28
-// @description  自动匹配、快捷回复和可选手机转发。配对后同步匹配资料，自动展开带提示的对方文字，支持实时回复和断开对话。
-// @description:en Automatic matching, saved replies and optional real-time text relay. Pair a phone to receive match details and automatically revealed text, reply or end the conversation.
+// @version      2.7.0
+// @lastUpdated  2026-12-27 13:46
+// @description  自动匹配、快捷回复和可选手机转发。配对后同步匹配资料，自动展开带提示的对方文字，支持回复、暂停匹配、继续匹配和离开对话。
+// @description:en Automatic matching, saved replies and optional real-time text relay. Pair a phone to receive match details and automatically revealed text, reply, pause or resume matching and leave the current conversation.
 // @author       ZhangNingYA
 // @homepageURL  https://scripts.fulafu.com/scripts/notify-bot/
 // @updateURL    https://scripts.fulafu.com/scripts/notify-bot/notify-bot.user.js
@@ -23,8 +23,8 @@
 
 (() => {
   'use strict';
-  const SCRIPT_VERSION = '2.6.0';
-  const SCRIPT_RELEASED_AT = '2026-12-27 13:28:00 UTC+8';
+  const SCRIPT_VERSION = '2.7.0';
+  const SCRIPT_RELEASED_AT = '2026-12-27 13:46:00 UTC+8';
   const key = 'ssby-assistant-v1';
   const read = (name, fallback) => {
     try { return JSON.parse(localStorage.getItem(name)) ?? fallback; } catch { return fallback; }
@@ -124,7 +124,7 @@
       <details open><summary>快捷回复 · 点击立即发送</summary><div id="replies"></div></details>
       <details><summary>手机文字转发</summary>
         <button id="relay">配对手机聊天</button>
-        <small>配对后同步对方资料。网页标记为可能引起不适的文字会自动展开，原文可能出现在手机通知中。</small>
+        <small>配对后同步对方资料，手机可暂停、继续匹配或离开对话。网页标记为可能引起不适的文字会自动展开，原文可能出现在手机通知中。</small>
         <small id="relay-info" role="status"></small>
       </details>
       <details><summary>额外匹配通知</summary>
@@ -204,7 +204,7 @@
     if (status !== text) { status = text; $('#status').textContent = text; }
     const label = masked ? '' : paused ? '已暂停' : text.startsWith('请完成') ? '待验证' : !leader ? '待机' : '通知bot · '+total;
     if (pill.textContent !== label) pill.textContent = label;
-    $('#pause').textContent = paused ? '恢复匹配' : '暂停匹配';
+    $('#pause').textContent = paused ? '继续匹配' : '暂停匹配';
   }
   function openPanel(open) {
     panel.hidden = !open;
@@ -470,18 +470,34 @@
     if (!navigator.locks) { show('浏览器不支持多标签互斥，自动操作已停用'); return; }
     requesting=true;
     navigator.locks.request(key,{ifAvailable:true},async lock=>{
-      if (!lock || paused || masked || !route()) return;
+      if (!lock || masked || !route()) return;
       stats=read(key+'-stats',stats);
       leader=true;
       await new Promise(resolve=>{ release=resolve; });
     }).catch(()=>show('无法取得标签页控制权')).finally(()=>{ requesting=false; });
   }
+  let publishMode=()=>{},cancelAfter=0;
   function pause(value,reason) {
     paused=value;
     save(pauseKey,value?1:0);
-    relinquish();
-    if (!value) { total=queueRetries=0; reconnectAt=0; }
+    if(value){
+      sent=true; // Resuming an existing conversation must never send a greeting.
+      cancelAfter=0;
+    }else{
+      queueRetries=0;reconnectAt=0;
+      if(phase!=='paired')reset();
+    }
     show(reason);
+    tick();
+    publishMode();
+  }
+  function holdQueue(area,now){
+    if(!area||now<cancelAfter||area.querySelector('.leave-btn')||!navigator.onLine)return;
+    const cancel=one('.cancel-btn',area)||action(area,'取消匹配')?.closest('button,uni-view');
+    if(enabled(cancel)&&cancel.textContent.trim()==='取消匹配'){
+      cancelAfter=now+3000;
+      cancel.click();
+    }
   }
   $('#pause').onclick=()=>pause(!paused,paused?'准备匹配':'已手动暂停');
   function veil() {
@@ -561,9 +577,8 @@
       if (document.title==='通知bot · 待验证') document.title=previousTitle;
       previousTitle=undefined;
     }
-    if (!active || paused) {
+    if (!active) {
       if (leader) relinquish();
-      if (paused) show(status || '已暂停');
       return;
     }
     if (masked || blocked || (!options.background && document.hidden)) {
@@ -576,6 +591,14 @@
     const area=bar();
     const now=Date.now();
     if (navigator.onLine===false) { show('网络已断开，等待恢复'); return; }
+    if(paused){
+      // Keep the tab lock and the relay. Pausing must not transfer ownership
+      // or detach a live conversation from the phone.
+      if(![...document.querySelectorAll('uni-modal,.uni-modal,[role="dialog"],.uni-popup__wrapper')].some(onscreen))
+        holdQueue(area,now);
+      show('匹配已暂停');
+      return;
+    }
     const disconnect=[...document.querySelectorAll('uni-modal,.uni-modal,[role="dialog"],.uni-popup__wrapper,.uni-popup-dialog')]
       .find(el=>onscreen(el) && /连接已断开/.test(el.innerText) && /点击确认以重新(匹配|连接)继续聊天/.test(el.innerText));
     if (disconnect) {
@@ -749,7 +772,7 @@
         }
         return;
       }
-      const k=prompt('仅在自己的设备上启用。将自动展开带不适提示的对方文字，并把匹配资料和收发的文字同步到私人服务器，并允许已配对的手机回复文字或断开当前对话。请遵守网站规则，尊重对方隐私。粘贴本机配对码（服务子域名:密码）：');
+      const k=prompt('仅在自己的设备上启用。将自动展开带不适提示的对方文字，并把匹配资料和收发的文字同步到私人服务器，并允许已配对的手机回复、暂停或继续匹配、离开当前对话。请遵守网站规则，尊重对方隐私。粘贴本机配对码（服务子域名:密码）：');
       if(k===null)return;
       if(!parsePairing(k)){hint('配对码格式有误，请重新复制');return;}
       GM_setValue(cfg,k.trim());configure(k.trim());
@@ -770,6 +793,15 @@
     let socket=null, readySocket=false, retryAt=0, lastFrame=0, backoff=1500;
     let ending=false, queued=false;
     const requests=new Map();
+    let appliedMode='';
+    publishMode=()=>wake();
+    function applyMode(control,start){
+      if(!control||control.id===appliedMode||typeof control.paused!=='boolean'||
+         !(control.remaining>0)||now()-start>=control.remaining*1000||
+         !leader||!token||retired||!route()||!navigator.onLine)return;
+      appliedMode=control.id;
+      pause(control.paused,control.paused?'手机已暂停匹配':'手机已继续匹配');
+    }
     function stopSocket(){
       const old=socket;
       socket=null;readySocket=false;
@@ -805,6 +837,7 @@
         try{msg=JSON.parse(event.data);}catch{return fail();}
         if(msg.ready){clearTimeout(timer);readySocket=true;backoff=1500;wake();return;}
         if(msg.pulse){s.send('{"op":"pong"}');return;}
+        if(msg.matching)applyMode(msg.matching,now());
         if(msg.command){deliver(msg.command,now()).catch(()=>wake());return;}
         const entry=requests.get(msg.rid);
         if(!entry)return;
@@ -824,25 +857,48 @@
         socket.send(JSON.stringify({op,data,rid}));
       });
     }
+    // Manual phone requests can arrive after the website has already opened
+    // the leave prompt. Do not treat a generic "确定" as permission to exit.
+    function leavePrompt(modal){
+      if(!modal)return false;
+      const text=modal.innerText.replace(/\s/g,'');
+      return /确定要结束当前聊天吗|(?:是否|确定要|确认要)离开(?:当前|本次)?(?:聊天|对话)?[?？]/.test(text);
+    }
     async function disconnect(cmd,deadline){
-      if(state!=='paired'||sending||ending||!valid(cmd,deadline)||!enabled(leave)||dialog())return 'failed';
-      const button=leave,area=activeBar;
+      if(state!=='paired'||sending||ending||!valid(cmd,deadline))return 'failed';
+      const button=leave,area=activeBar,original=token;
+      const limit=Math.min(deadline,now()+11500);
+      let nextClick=0, nextConfirm=0, attempts=0, confirmations=0;
       ending=true;
       try{
-        button.click();
-        for(let i=0;i<35;i++){
-          await sleep(40);
-          if(room!==cmd.room||leave!==button||!button.isConnected||area!==bar()||
-              one('.leave-btn',area)!==button||!leader||paused||masked||captcha()||!route()||
-              !selected(gender())||now()>=deadline||!navigator.onLine)return 'failed';
+        while(now()<limit){
+          const current=bar();
+          if(current&&!current.querySelector('.leave-btn')&&
+             (current.classList.contains('chat-ended')||one('.partner-left-controls',current)||
+              one('.rematch-btn',current)||one('.cancel-btn',current)))return 'shown';
+          if(room!==cmd.room||leave!==button||!button.isConnected||area!==current||
+              one('.leave-btn',area)!==button||!leader||masked||captcha()||!route()||
+              !selected(gender())||!navigator.onLine||!token||token!==original||retired)return 'failed';
           const modal=dialog();
-          if(!modal)continue;
-          if(!modal.innerText.includes('确定要结束当前聊天吗'))return 'failed';
-          const ok=modal.querySelector('.uni-modal__btn_primary')||action(modal,'确认离开');
-          if(enabled(ok)&&ok.textContent.trim()==='确认离开'){
-            ok.click();
-            return 'clicked';
+          if(modal){
+            if(!leavePrompt(modal)){
+              // Wait through a partially rendered dialog; never confirm an unrelated one.
+              await sleep(90);continue;
+            }
+            const ok=modal.querySelector('.uni-modal__btn_primary')||action(modal,'确认离开')||action(modal,'确定离开');
+            if(confirmations<4&&now()>=nextConfirm&&enabled(ok)&&onscreen(ok)&&
+               /^(确认离开|确定离开|离开)$/.test(ok.textContent.trim())){
+              confirmations++;
+              nextConfirm=now()+2000;
+              nextClick=now()+2400;
+              ok.click();
+            }
+          }else if(attempts<3&&now()>=nextClick&&enabled(button)&&button.textContent.trim()==='离开'){
+            attempts++;
+            nextClick=now()+2800;
+            button.click();
           }
+          await sleep(80);
         }
         return 'failed';
       }finally{ending=false;wake();}
@@ -860,14 +916,15 @@
     }
     const dialog=()=>[...document.querySelectorAll('uni-modal,.uni-modal,[role="dialog"],.uni-popup__wrapper')].find(onscreen);
     function inspect() {
-      if(!token||!route()||retired||!navigator.onLine||(!paused&&!leader))return '';
+      if(!token||!route()||retired||!navigator.onLine||!leader)return '';
       if(masked||captcha()||(!options.background&&document.hidden))return 'blocked';
-      if(paused)return 'paused';
       const area=bar();
+      if(paused&&(!area||!one('.leave-btn',area)||phase!=='paired'||!selected(gender())))return 'paused';
       if(!area)return 'blocked';
       if(one('.partner-left-controls > uni-view',area)||area.classList.contains('chat-ended'))return 'ended';
-      if(!ending&&dialog())return phase==='skipping'?'waiting':'blocked';
-      const button=one('.leave-btn',area);
+      const button=one('.leave-btn',area), modal=dialog();
+      if(!ending&&modal&&!(state==='paired'&&activeBar===area&&leave===button&&leavePrompt(modal)))
+        return paused?'paused':phase==='skipping'?'waiting':'blocked';
       if(phase==='paired' && button?.textContent.trim()==='离开' && selected(gender()) &&
         !area.querySelector('.rematch-btn') && one('textarea',area))return 'paired';
       if(phase==='idle' && one('.rematch-btn',area))return 'idle';
@@ -897,13 +954,15 @@
       if(folded.querySelector('.folded-message-review-guidance')||folded.closest('.failed-message-reading')){
         return !hidden&&visible(title)?content:'';
       }
+      const reveal=folded.querySelector('.folded-message-view-button');
+      if(reveal&&(!enabled(reveal)||plain(reveal)!=='查看原文'))return '';
       // Only the site's specific reveal control. A warning or a failed click is never message text.
       if(!own(n)&&!opened.has(folded)&&folded.isConnected&&visible(folded)&&enabled(folded)&&
           folded.matches('.cursor-pointer')&&folded.querySelector('.folded-message-placeholder')&&
           !folded.querySelector('a,button,input,iframe,img,video,audio,.report-button')&&
           /内容可能引起不适|已暂时隐藏/.test(warning)&&
           /暂时隐藏|点击(?:查看|显示|展开)|已隐藏/.test(warning)&&
-          state==='paired'&&token&&leader&&!paused&&!masked&&!ending&&bar()===activeBar&&
+          state==='paired'&&token&&leader&&!masked&&!ending&&bar()===activeBar&&
           one('.leave-btn',activeBar)===leave&&!dialog()){
         opened.add(folded);
         folded.click();
@@ -930,7 +989,7 @@
     }
     async function reply(cmd,deadline){
       if(cmd.kind!=='text'||typeof cmd.body!=='string'||!cmd.body.trim()||
-         state!=='paired'||sending||!valid(cmd,deadline))return 'failed';
+         state!=='paired'||sending||dialog()||!valid(cmd,deadline))return 'failed';
       const area=activeBar,field=one('textarea',area);
       if(!field||field.disabled||field.value||(field.maxLength>0&&cmd.body.length>field.maxLength))return 'failed';
       const before=new Set(nodes());
@@ -940,7 +999,7 @@
         fill(cmd.body);
         await sleep(140);
         const sendButton=one('.send-btn',area);
-        if(!valid(cmd,deadline)||!field.isConnected||field.value!==cmd.body||!enabled(sendButton)){
+        if(dialog()||!valid(cmd,deadline)||!field.isConnected||field.value!==cmd.body||!enabled(sendButton)){
           if(field.isConnected&&field.value===cmd.body)fill('');
           return 'failed';
         }
@@ -975,11 +1034,12 @@
         const batch=pending.slice(0,12);
         if(pendingMatch&&(!pendingMatch.button.isConnected||state==='ended'||state==='waiting'))pendingMatch=null;
         const notice=state==='paired'&&pendingMatch?.button===leave?pendingMatch.notice:undefined;
-        const start=now(),res=await api('sync',{owner,room,state,canEnd:true,events:batch,match:notice});
+        const start=now(),res=await api('sync',{owner,room,state,canEnd:true,matchingPaused:paused,events:batch,match:notice});
+        if(token&&res.matching)applyMode(res.matching,start);
         if(gen!==epoch)return;
         if(notice&&pendingMatch?.notice===notice)pendingMatch=null;
         pending.splice(0,batch.length);
-        hint((readySocket?'实时连接':'HTTP 转发')+' · '+(state==='paired'?'聊天中':state==='paused'?'已暂停':state==='blocked'?'等待网页恢复':'等待匹配'));
+        hint((readySocket?'实时连接':'HTTP 转发')+' · '+(state==='paired'?(paused?'聊天中 · 匹配已暂停':'聊天中'):state==='paused'?'已暂停':state==='blocked'?'等待网页恢复':'等待匹配'));
         due=now()+(pending.length?0:readySocket?6000:state==='paired'?900:2600);
         if(res.command)await deliver(res.command,start);
       }catch(err){
@@ -1007,7 +1067,7 @@
   tick();
   // A short-lived match can end between throttled background timer callbacks.
   const observer=new MutationObserver(changes=>{
-    if (!leader || paused || masked || (!options.background && document.hidden)) return;
+    if (!leader || masked || (!options.background && document.hidden)) return;
     const region='.chat-status-container,.chat-bottom-bar,uni-modal,.uni-modal,[role="dialog"]';
     const relevant=changes.some(change=>{
       const el=change.target.nodeType===1 ? change.target : change.target.parentElement;
