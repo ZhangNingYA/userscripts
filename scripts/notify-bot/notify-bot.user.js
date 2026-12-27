@@ -2,8 +2,8 @@
 // @name         通知bot
 // @name:en      通知bot
 // @namespace    https://scripts.fulafu.com/
-// @version      2.4.0
-// @lastUpdated  2026-12-27 11:30
+// @version      2.4.1
+// @lastUpdated  2026-12-27 12:52
 // @description  自动匹配、快捷回复和可选的手机文字转发。配对后支持实时收发和断开当前对话。
 // @description:en Automatic matching, saved replies and optional real-time text relay. A paired phone can reply or end the current conversation.
 // @author       ZhangNingYA
@@ -23,8 +23,8 @@
 
 (() => {
   'use strict';
-  const SCRIPT_VERSION = '2.4.0';
-  const SCRIPT_RELEASED_AT = '2026-12-27 11:30:00 UTC+8';
+  const SCRIPT_VERSION = '2.4.1';
+  const SCRIPT_RELEASED_AT = '2026-12-27 12:52:00 UTC+8';
   const key = 'ssby-assistant-v1';
   const read = (name, fallback) => {
     try { return JSON.parse(localStorage.getItem(name)) ?? fallback; } catch { return fallback; }
@@ -36,6 +36,11 @@
     clean: true, background: true, greet: true, reconnect: true, verify: true,
     speed: 3, phrases: '平时喜欢做什么？\n最近有什么好看的电影吗？'
   }, read(key, {}));
+  const targetKey=key+'-target';
+  let target=read(targetKey,'f')==='m'?'m':'f';
+  let activeTarget=target, targetButton=null;
+  const selected=sex=>sex===activeTarget;
+  const shouldSkip=sex=>!!sex&&!selected(sex);
   delete options.limit;
   delete options.minutes;
   const day = () => new Date().toLocaleDateString('sv-SE');
@@ -91,9 +96,10 @@
       header b{font-size:18px}label,summary{min-height:44px;cursor:pointer}
       input[type=checkbox]{width:20px;margin:0;accent-color:#116755}
       .row button{flex:1}
+      #target{margin:10px 0 4px}
       #speed{gap:4px;padding:4px;border-radius:16px;background:var(--soft)}
       #speed button{padding-inline:1px;font-size:13px;white-space:nowrap}
-      #speed button[aria-pressed=true]{background:var(--accent);color:var(--bg);font-weight:600}
+      #target button[aria-pressed=true],#speed button[aria-pressed=true]{background:var(--accent);color:var(--bg);font-weight:600}
       #timing{font-size:12px;text-align:center}small,#status{display:block;color:var(--muted);font-size:13px;margin:6px 0 12px}
       #stats{background:var(--soft);padding:12px;border-radius:14px;margin:12px 0;white-space:pre-line}
       details{border-top:1px solid var(--soft);margin-top:10px}
@@ -106,6 +112,10 @@
       <header><b>通知bot ${SCRIPT_VERSION}</b><button id="close">收起</button></header>
       <div id="status"></div><small id="last" hidden></small>
       <div class="row"><button id="pause"></button><button id="hide">隐藏 · Alt+H</button></div>
+      <div id="target" class="row" role="group" aria-label="保留的匹配">
+        <button data-target="f">只匹配女生</button><button data-target="m">只匹配男生</button>
+      </div>
+      <small id="target-info"></small>
       <div id="stats"></div>
       <div class="row" id="speed" role="group" aria-label="匹配速度">
         <button>标准</button><button>快速</button><button>极速</button><button>零等待</button>
@@ -118,7 +128,7 @@
       </details>
       <details><summary>匹配通知</summary>
         <button id="notify">设置通知地址</button>
-        <small>仅新匹配女生时推送一次，不发送聊天内容。留空关闭。</small>
+        <small>仅保留新匹配时推送一次，不发送聊天内容。留空关闭。</small>
         <div id="delivery" role="status"></div>
       </details>
       <details><summary>匹配与外观</summary>
@@ -234,6 +244,17 @@
     };
   });
   renderSpeed();
+  function renderTarget(){
+    for(const button of $('#target').children)
+      button.setAttribute('aria-pressed',String(button.dataset.target===target));
+    $('#target-info').textContent='切换对下一次匹配生效。'+(target==='m'?'男生测试模式不自动打招呼。':'匹配后自动跳过男生。');
+  }
+  for(const button of $('#target').children)button.onclick=()=>{
+    target=button.dataset.target;
+    save(targetKey,target);
+    renderTarget();
+  };
+  renderTarget();
   for (const input of root.querySelectorAll('[data-opt]')) {
     const k = input.dataset.opt;
     input.checked = options[k];
@@ -287,7 +308,7 @@
     }
     GM_setValue('notifyUrl',url);
     notifyLabel();
-    $('#delivery').textContent=url?'下次新匹配女生时通知':'通知已关闭';
+    $('#delivery').textContent=url?'下次保留新匹配时通知':'通知已关闭';
   };
   let notified=false;
   function notifyMatch() {
@@ -350,7 +371,7 @@
   }
   let phase='idle', since=0, waitStart=0, fresh=false, handled=false, sent=false;
   let sending=false, blocked=false, skipButton=null, candidate='', stableAt=0;
-  let retryCount=0, confirmedAt=0, reconnectAt=0, queueRetries=0;
+  let dismissAfter=0, retryCount=0, confirmedAt=0, reconnectAt=0, queueRetries=0;
   function recovery(reason) {
     const last=$('#last');
     last.hidden=false;
@@ -431,7 +452,7 @@
   document.addEventListener('click',e=>{
     if (!leader || !e.isTrusted || !e.target.closest?.('.chat-bottom-bar')) return;
     const t=e.target.closest('.leave-btn,.cancel-btn')?.textContent.trim() || e.target.textContent.trim();
-    if (t==='取消匹配' || t==='离开' || t==='离开聊天') pause(true,'手动离开，已暂停');
+    if (t==='取消匹配') pause(true,'已手动取消匹配');
     else if (/^(重新|开始)匹配$/.test(t)) waiting();
   },true);
   const hasMessages = () => !!document.querySelector('.messages-container :is(.self-message-bubble,.partner-message-bubble,.chat-sticker-message)');
@@ -521,8 +542,21 @@
     }
     const modal=[...document.querySelectorAll('uni-modal,.uni-modal,[role="dialog"]')].find(onscreen);
     if (modal) {
+      // The peer can leave while the confirmation is still open. Cancel only
+      // this obsolete prompt, never confirm it against a replacement match.
+      if(area && !area.querySelector('.leave-btn') &&
+         (area.classList.contains('chat-ended') || one('.partner-left-controls',area) || one('.rematch-btn',area)) &&
+         modal.innerText.includes('确定要结束当前聊天吗')){
+        const cancel=modal.querySelector('.uni-modal__btn_default') || action(modal,'继续聊天');
+        if(enabled(cancel)&&cancel.textContent.trim()==='继续聊天'&&now>=dismissAfter){
+          dismissAfter=now+1000;
+          recovery('对话已结束，收起过期弹窗');
+          cancel.click();
+        }
+        return;
+      }
       if (phase==='skipping' && modal.innerText.includes('确定要结束当前聊天吗') &&
-          area && skipButton===one('.leave-btn',area) && gender()==='m') {
+          area && skipButton===one('.leave-btn',area) && shouldSkip(gender())) {
         if (protectConversation(area)) return;
         const ok=modal.querySelector('.uni-modal__btn_primary') || action(modal,'确认离开');
         if (enabled(ok) && ok.textContent.trim()==='确认离开' &&
@@ -539,6 +573,7 @@
     const left=one('.partner-left-controls > uni-view',area) || action(area,'离开聊天');
     const next=one('.rematch-btn',area) || action(area,'重新匹配') || action(area,'开始匹配')?.closest('uni-view,button');
     if (left || next) {
+      if (!area.querySelector('.leave-btn')) targetButton=null;
       if (phase==='starting' || (phase==='exiting' && left)) {
         if (retryDue(15000) && !one('.leave-btn',area)) {
           if (phase==='starting' && next && !left) { waitStart=now; retry(next,'匹配未响应'); }
@@ -558,6 +593,7 @@
       return;
     }
     if (action(area,'取消匹配') || area.innerText.includes('正在寻找聊天对象')) {
+      targetButton=null;
       if (phase!=='waiting') waiting();
       const cancel=one('.cancel-btn',area) || action(area,'取消匹配')?.closest('button,uni-view');
       const slow=/暗号匹配中|省份与年龄筛选/.test(area.innerText);
@@ -575,8 +611,12 @@
     }
     const leave=one('.leave-btn',area);
     if (!leave || leave.textContent.trim()!=='离开') { candidate=''; return; }
+    if(targetButton!==leave){
+      targetButton=leave;
+      activeTarget=target;
+    }
     if (phase==='skipping') {
-      if (leave===skipButton && gender()==='m') {
+      if (leave===skipButton && shouldSkip(gender())) {
         if (protectConversation(area)) return;
         if (skipRetryDue() && enabled(leave)) {
           confirmedAt=0;
@@ -601,10 +641,10 @@
       handled=true;
       record(sex,waitStart ? now-waitStart : null);
     }
-    if (!ready(sex,sex==='m' ? speeds[options.speed].skip : 800)) return;
-    if (sex==='m') {
+    if (!ready(sex,shouldSkip(sex) ? speeds[options.speed].skip : 800)) return;
+    if (shouldSkip(sex)) {
       if (protectConversation(area) || !enabled(leave)) return;
-      show('准备跳过男生');
+      show(sex==='m'?'准备跳过男生':'准备跳过女生');
       change('skipping');
       confirmedAt=0;
       skipButton=leave;
@@ -613,7 +653,7 @@
     }
     notifyMatch();
     show('聊天由你接手');
-    if (!fresh || sent || !options.greet || hasMessages() || area.querySelector('textarea')?.value) {
+    if (activeTarget==='m' || !fresh || sent || !options.greet || hasMessages() || area.querySelector('textarea')?.value) {
       sent=true;
       return;
     }
@@ -744,7 +784,7 @@
           await sleep(40);
           if(room!==cmd.room||leave!==button||!button.isConnected||area!==bar()||
               one('.leave-btn',area)!==button||!leader||paused||masked||captcha()||!route()||
-              gender()!=='f'||now()>=deadline||!navigator.onLine)return 'failed';
+              !selected(gender())||now()>=deadline||!navigator.onLine)return 'failed';
           const modal=dialog();
           if(!modal)continue;
           if(!modal.innerText.includes('确定要结束当前聊天吗'))return 'failed';
@@ -771,13 +811,14 @@
     const dialog=()=>[...document.querySelectorAll('uni-modal,.uni-modal,[role="dialog"],.uni-popup__wrapper')].find(onscreen);
     function inspect() {
       if(!token||!route()||retired||!navigator.onLine||(!paused&&!leader))return '';
-      if(masked||captcha()||(!options.background&&document.hidden)||(!ending&&dialog()))return 'blocked';
+      if(masked||captcha()||(!options.background&&document.hidden))return 'blocked';
       if(paused)return 'paused';
       const area=bar();
       if(!area)return 'blocked';
       if(one('.partner-left-controls > uni-view',area)||area.classList.contains('chat-ended'))return 'ended';
+      if(!ending&&dialog())return phase==='skipping'?'waiting':'blocked';
       const button=one('.leave-btn',area);
-      if(phase==='paired' && button?.textContent.trim()==='离开' && gender()==='f' &&
+      if(phase==='paired' && button?.textContent.trim()==='离开' && selected(gender()) &&
         !area.querySelector('.rematch-btn') && one('textarea',area))return 'paired';
       if(phase==='idle' && one('.rematch-btn',area))return 'idle';
       return 'waiting';
@@ -903,7 +944,7 @@
     const now=Date.now();
     const fast=leader && !paused && !masked && !blocked &&
       (phase==='skipping' || phase==='starting' || phase==='exiting' ||
-       (candidate && (candidate!=='f' || !sent)));
+       (candidate && (!selected(candidate) || !sent)));
     if (now-lastScan < (fast ? 45 : 240)) return;
     lastScan=now;
     tick();
