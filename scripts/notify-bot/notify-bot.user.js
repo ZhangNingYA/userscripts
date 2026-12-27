@@ -2,8 +2,8 @@
 // @name         通知bot
 // @name:en      通知bot
 // @namespace    https://scripts.fulafu.com/
-// @version      2.7.4
-// @lastUpdated  2026-12-27 15:06
+// @version      2.7.5
+// @lastUpdated  2026-12-27 15:42
 // @description  电脑默认显示通知bot状态页，手机保留网页。自动匹配、快捷回复和可选手机转发。配对后同步匹配资料，自动展开带提示的对方文字，支持回复、暂停匹配、继续匹配和离开对话。新发文字明确提示点击重试时，在同一对话中自动重试一次，可能重复送达。
 // @description:en A desktop status screen and a robot tab icon. Mobile browsers keep the original page. Automatic matching, saved replies and optional real-time text relay. Pair a phone to receive match details and automatically revealed text, reply, pause or resume matching and leave the current conversation. Retries a new text once in the same conversation only if the site offers retry. Duplicates are possible.
 // @author       ZhangNingYA
@@ -50,8 +50,8 @@
     },{once:true});
     return;
   }
-  const SCRIPT_VERSION = '2.7.4';
-  const SCRIPT_RELEASED_AT = '2026-12-27 15:06:00 UTC+8';
+  const SCRIPT_VERSION = '2.7.5';
+  const SCRIPT_RELEASED_AT = '2026-12-27 15:42:00 UTC+8';
   // Draw once locally. The site may replace its head links as routes change.
   let robotIcon='';
   function installRobotIcon() {
@@ -596,13 +596,17 @@
     }
     const online=navigator.onLine, active=route()&&leader&&online&&!blocked&&
       (options.background||!document.hidden);
-    set($('#service'),!online?'网络已断开':blocked?'需要验证':!active?'待机':paused?'已暂停匹配':'运行中',
-      active&&!paused,blocked||!online);
     const info=$('#relay-info').textContent;
     const connected=active&&/^(实时连接|HTTP 转发)/.test(info);
     const failed=/错误|中断|暂不可用|无油猴/.test(info);
-    set($('#transport'),!online?'离线':blocked?'等待验证':!active?'待机':connected?'已连接':
-      failed?'连接异常':$('#relay').textContent==='配对手机聊天'?'未开启':'连接中',connected,failed||!online);
+    const waiting=active&&info.includes('等待网页恢复');
+    const occupied=info.includes('另一网页正在转发');
+    const modal=waiting&&[...document.querySelectorAll('uni-modal,.uni-modal,[role="dialog"],.uni-popup__wrapper')].some(onscreen);
+    set($('#service'),!online?'网络已断开':blocked?'需要验证':!active?'待机':paused?'已暂停匹配':
+      modal?'有待处理弹窗':waiting?'等待网页恢复':'运行中',active&&!paused&&!waiting,blocked||!online||waiting);
+    set($('#transport'),!online?'离线':blocked?'等待验证':!active?'待机':occupied?'其他网页占用':
+      waiting?'等待网页':connected?'已连接':failed?'连接异常':$('#relay').textContent==='配对手机聊天'?'未开启':'连接中',
+      connected&&!waiting,failed||!online||waiting||occupied);
   }
   function cover(value){
     covered=value;
@@ -770,6 +774,28 @@
   }
   const enabled=el=>el && !el.matches(':disabled,[disabled],[aria-disabled="true"],.disabled') &&
     getComputedStyle(el).pointerEvents!=='none';
+  // A delayed leave dialog can outlive the old match, even into the queue.
+  // Remember its cancel control during transitions, never approve the old exit.
+  let obsoleteCancel=null;
+  function dismissObsolete(area,modal,now){
+    if(!modal||!area||!modal.innerText.includes('确定要结束当前聊天吗')){
+      obsoleteCancel=null;return false;
+    }
+    const cancel=modal.querySelector('.uni-modal__btn_default')||action(modal,'继续聊天');
+    if(!cancel||cancel.textContent.trim()!=='继续聊天')return false;
+    const previous=phase==='skipping'&&skipButton&&!skipButton.isConnected;
+    const noChat=!area.querySelector('.leave-btn')&&
+      (area.classList.contains('chat-ended')||one('.partner-left-controls',area)||
+       one('.rematch-btn',area)||one('.cancel-btn',area)||action(area,'取消匹配'));
+    if(!noChat&&!previous&&obsoleteCancel!==cancel)return false;
+    obsoleteCancel=cancel;
+    if(enabled(cancel)&&onscreen(cancel)&&now>=dismissAfter){
+      dismissAfter=now+600;
+      recovery('对话已结束，收起过期弹窗');
+      cancel.click();
+    }
+    return true;
+  }
   function tick() {
     const active=route();
     if(!blocked&&document.title!=='通知bot')document.title='通知bot';
@@ -801,6 +827,8 @@
     const area=bar();
     const now=Date.now();
     if (navigator.onLine===false) { show('网络已断开，等待恢复'); return; }
+    const modal=[...document.querySelectorAll('uni-modal,.uni-modal,[role="dialog"]')].find(onscreen);
+    if(dismissObsolete(area,modal,now))return;
     if(paused){
       // Keep the tab lock and the relay. Pausing must not transfer ownership
       // or detach a live conversation from the phone.
@@ -823,21 +851,7 @@
       }
       return;
     }
-    const modal=[...document.querySelectorAll('uni-modal,.uni-modal,[role="dialog"]')].find(onscreen);
     if (modal) {
-      // The peer can leave while the confirmation is still open. Cancel only
-      // this obsolete prompt, never confirm it against a replacement match.
-      if(area && !area.querySelector('.leave-btn') &&
-         (area.classList.contains('chat-ended') || one('.partner-left-controls',area) || one('.rematch-btn',area)) &&
-         modal.innerText.includes('确定要结束当前聊天吗')){
-        const cancel=modal.querySelector('.uni-modal__btn_default') || action(modal,'继续聊天');
-        if(enabled(cancel)&&cancel.textContent.trim()==='继续聊天'&&now>=dismissAfter){
-          dismissAfter=now+1000;
-          recovery('对话已结束，收起过期弹窗');
-          cancel.click();
-        }
-        return;
-      }
       if (phase==='skipping' && modal.innerText.includes('确定要结束当前聊天吗') &&
           area && skipButton===one('.leave-btn',area) && shouldSkip(gender())) {
         if (protectConversation(area)) return;
@@ -1133,6 +1147,8 @@
       if(!area)return 'blocked';
       if(one('.partner-left-controls > uni-view',area)||area.classList.contains('chat-ended'))return 'ended';
       const button=one('.leave-btn',area), modal=dialog();
+      // Queue cleanup is a normal transition, not a user-actionable block.
+      if(!button&&modal&&leavePrompt(modal)&&(one('.cancel-btn',area)||action(area,'取消匹配')))return 'waiting';
       if(!ending&&modal&&!(state==='paired'&&activeBar===area&&leave===button&&leavePrompt(modal)))
         return paused?'paused':phase==='skipping'?'waiting':'blocked';
       if(phase==='paired' && button?.textContent.trim()==='离开' && selected(gender()) &&
